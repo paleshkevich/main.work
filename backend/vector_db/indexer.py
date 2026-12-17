@@ -1,7 +1,7 @@
 """Индексатор: парсер -> Ollama (эмбеддинги) -> Qdrant (ADR-005).
 
 Каноничный пайплайн ADR-005: Парсер -> Backend -> Ollama -> Backend -> Qdrant.
-Директория документов (`/data/md`) монтируется read-only (ADR-006/ADR-008):
+Директория документов (`/data/docs`) монтируется read-only (ADR-006/ADR-008):
 здесь только `os.walk`, `open(..., "r")` и `hashlib` — никаких записей.
 
 Имена моделей и подключения берутся из `backend/config.yaml` через
@@ -45,7 +45,6 @@ EMBED_BATCH_SIZE = 32
 EMBED_MAX_RETRIES = 3
 UPSERT_BATCH_SIZE = 128
 SCROLL_PAGE_SIZE = 256
-VECTOR_SIZE = 768
 MD_SUFFIX = ".md"
 
 
@@ -113,13 +112,15 @@ def _path_filter(path: str) -> Filter:
 
 
 def ensure_collection() -> None:
-    """Создать коллекцию (768 / Cosine), если её нет. Повторный вызов — no-op."""
+    """Создать коллекцию (размерность из qdrant.vector_size / Cosine), если её нет."""
     client = _get_client()
     s = _get_settings()
     if not client.collection_exists(collection_name=s.qdrant.collection):
         client.create_collection(
             collection_name=s.qdrant.collection,
-            vectors_config=VectorParams(size=VECTOR_SIZE, distance=Distance.COSINE),
+            vectors_config=VectorParams(
+                size=s.qdrant.vector_size, distance=Distance.COSINE
+            ),
         )
 
 
@@ -176,7 +177,7 @@ def _embed_batch(url: str, model: str, batch: List[str]) -> List[List[float]]:
 
 
 def _file_hash(path: str) -> str:
-    """sha256 содержимого файла (файлы /data/md только читаются)."""
+    """sha256 содержимого файла (файлы /data/docs только читаются)."""
     digest = hashlib.sha256()
     with open(path, "rb") as f:
         for block in iter(lambda: f.read(65536), b""):

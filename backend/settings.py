@@ -1,10 +1,11 @@
 """Загрузка конфигурации backend из `config.yaml` с переопределением через env.
 
-Источники конфигурации (ADR-005, ADR-009):
+Источники конфигурации (ADR-005, ADR-009, ADR-011):
 - `backend/config.yaml` — параметры подключений и моделей; единственный источник
   имени модели эмбеддингов и путей внутри контейнера (в `.env` не выносятся);
-- переменная окружения `OLLAMA_LLM_MODEL` — единственное env-переопределение
-  (`ollama.llm_model`); пустое или незаданное значение игнорируется.
+- переменные окружения `LLM_BASE_URL`/`LLM_MODEL` — адрес и имя модели генерации
+  (секция `llm:`); приоритет env > yaml, пустое или незаданное env-значение —
+  берётся из yaml.
 """
 
 import os
@@ -16,7 +17,8 @@ import yaml
 
 CONFIG_PATH = os.getenv("CONFIG_PATH", "/app/config.yaml")
 
-LLM_MODEL_ENV = "OLLAMA_LLM_MODEL"
+LLM_BASE_URL_ENV = "LLM_BASE_URL"
+LLM_MODEL_ENV = "LLM_MODEL"
 
 
 class ConfigError(Exception):
@@ -27,7 +29,6 @@ class ConfigError(Exception):
 class OllamaSettings:
     host: str
     model: str
-    llm_model: str
 
     @property
     def base_url(self) -> str:
@@ -36,10 +37,24 @@ class OllamaSettings:
 
 
 @dataclass
+class LlmSettings:
+    """Модель генерации через OpenAI-совместимый API (ADR-011)."""
+
+    base_url: str
+    model: str
+
+    @property
+    def chat_url(self) -> str:
+        """URL chat/completions: базовый URL без хвостового слэша + /chat/completions."""
+        return f"{self.base_url.rstrip('/')}/chat/completions"
+
+
+@dataclass
 class QdrantSettings:
     host: str
     port: int
     collection: str
+    vector_size: int
 
     @property
     def url(self) -> str:
@@ -55,6 +70,7 @@ class DocsSettings:
 @dataclass
 class Settings:
     ollama: OllamaSettings
+    llm: LlmSettings
     qdrant: QdrantSettings
     docs: DocsSettings
 
@@ -105,23 +121,31 @@ def _strip_port(host: str) -> str:
     return host
 
 
+def _nonempty_env(name: str) -> Optional[str]:
+    """Непустое env-значение (None, если переменная не задана или из одних пробелов)."""
+    value = os.getenv(name)
+    if value and value.strip():
+        return value.strip()
+    return None
+
+
 def _build_settings() -> Settings:
     """Собрать Settings из config.yaml (без кэша — внутренняя функция).
 
-    Приоритет для `ollama.llm_model`: env `OLLAMA_LLM_MODEL` > `config.yaml`;
-    пустое или незаданное env-значение игнорируется. `llm_model` может быть
-    пустым — тогда /api/ask отвечает 501 (модель генерации не задана).
+    Приоритет для модели генерации: env `LLM_BASE_URL`/`LLM_MODEL` > `llm.*`
+    из config.yaml; пустое или незаданное env-значение — дефолт из yaml.
+    Модель эмбеддингов (`ollama.model`) и пути контейнера из env не
+    переопределяются (ADR-011).
     """
     config = load_config()
 
     ollama_host = str(_require(config, "ollama", "host"))
     ollama_model = str(_require(config, "ollama", "model"))
-    llm_model_value = config.get("ollama", {}).get("llm_model")
-    llm_model = str(llm_model_value) if llm_model_value is not None else ""
 
-    env_llm_model = os.getenv(LLM_MODEL_ENV)
-    if env_llm_model and env_llm_model.strip():
-        llm_model = env_llm_model.strip()
+    llm_base_url = _nonempty_env(LLM_BASE_URL_ENV) or str(
+        _require(config, "llm", "base_url")
+    )
+    llm_model = _nonempty_env(LLM_MODEL_ENV) or str(_require(config, "llm", "model"))
 
     qdrant_host = _strip_port(str(_require(config, "qdrant", "host")))
     qdrant_port_raw = _require(config, "qdrant", "port")
@@ -133,13 +157,25 @@ def _build_settings() -> Settings:
             f"получено: {qdrant_port_raw!r}"
         )
     qdrant_collection = str(_require(config, "qdrant", "collection"))
+    qdrant_vector_size_raw = _require(config, "qdrant", "vector_size")
+    try:
+        qdrant_vector_size = int(qdrant_vector_size_raw)
+    except (TypeError, ValueError):
+        raise ConfigError(
+            f"Ключ qdrant.vector_size в {CONFIG_PATH} должен быть целым числом, "
+            f"получено: {qdrant_vector_size_raw!r}"
+        )
 
     docs_path = str(_require(config, "docs", "path"))
 
     return Settings(
-        ollama=OllamaSettings(host=ollama_host, model=ollama_model, llm_model=llm_model),
+        ollama=OllamaSettings(host=ollama_host, model=ollama_model),
+        llm=LlmSettings(base_url=llm_base_url, model=llm_model),
         qdrant=QdrantSettings(
-            host=qdrant_host, port=qdrant_port, collection=qdrant_collection
+            host=qdrant_host,
+            port=qdrant_port,
+            collection=qdrant_collection,
+            vector_size=qdrant_vector_size,
         ),
         docs=DocsSettings(path=docs_path),
     )
