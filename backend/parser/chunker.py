@@ -1,19 +1,31 @@
-"""Разбиение Markdown-документов на чанки (Шаг 4: Парсер).
+"""Разбиение документов на чанки (Шаг 4: Парсер) — диспетчер форматов.
 
 `chunk_file(path, text)` — чистая функция: без побочных эффектов, без обращений
 к сети и файловой системе, одинаковый вход даёт одинаковый результат.
+Сигнатура не меняется (вызывается из `indexer._upsert_chunks`).
 
-Правила разбиения:
+Диспетчеризация по расширению `path` (ToDo-03):
+- `.md`        — Markdown: секции по заголовкам `#`..`######`, абзацы;
+- `.txt`       — плоский текст: секции по строкам `[Название]`, абзацы;
+- `.csv`       — таблицы: комментарии-`#` и заголовок колонок в каждом чанке;
+- `.json`      — структурированные данные: рекурсивно по узлам;
+- `.yaml/.yml` — структурированные данные: рекурсивно по узлам
+                 (ошибка парсинга — деградация до txt-стратегии).
+
+Общие правила всех стратегий: чанк = {content, header, chunk_idx};
+пустые чанки не возвращаются; `chunk_idx` сквозной с 0; лимит
+MAX_CHUNK_SIZE символов (пересчёт в токены — ToDo-13).
+
+Правила Markdown-стратегии:
 - Секции отсекаются по заголовкам Markdown (`#`..`######`); строки с `#`
   внутри fenced-блоков (``` или ~~~) заголовками не считаются.
 - `header` чанка — текст последнего заголовка, открывшего секцию; для текста
   до первого заголовка — `""` (преамбула).
 - Секция длиннее `MAX_CHUNK_SIZE` делится по абзацам (двойной перевод строки);
   одиночные длинные абзацы — по предложениям.
-- Чанк не превышает лимит; пустые и whitespace-чанки не возвращаются;
-  `chunk_idx` нумеруется с 0 подряд внутри файла.
 """
 
+import os
 import re
 from typing import Dict, List
 
@@ -101,12 +113,8 @@ def _split_section(
     return pieces
 
 
-def chunk_file(path: str, text: str) -> List[Chunk]:
-    """Разбить текст Markdown-документа на чанки по заголовкам и абзацам.
-
-    Аргумент path используется только как контекст вызова (metadata.path
-    индексатора строится из него снаружи); разбиение зависит только от text.
-    """
+def _chunk_md(text: str) -> List[Chunk]:
+    """Разбить текст Markdown-документа на чанки по заголовкам и абзацам."""
     chunks: List[Chunk] = []
     header = ""
     section: List[str] = []
@@ -142,3 +150,31 @@ def chunk_file(path: str, text: str) -> List[Chunk]:
 
     flush_section()
     return chunks
+
+
+def chunk_file(path: str, text: str) -> List[Chunk]:
+    """Разбить текст документа на чанки; стратегия — по расширению пути.
+
+    Аргумент path используется как контекст вызова (выбор стратегии по
+    расширению; metadata.path индексатора строится из него снаружи);
+    разбиение зависит только от text.
+    """
+    ext = os.path.splitext(path)[1].lower()
+    if ext == ".txt":
+        from .chunker_plain import chunk_txt
+
+        return chunk_txt(text)
+    if ext == ".csv":
+        from .chunker_csv import chunk_csv
+
+        return chunk_csv(text)
+    if ext == ".json":
+        from .chunker_structured import chunk_json
+
+        return chunk_json(text)
+    if ext in (".yaml", ".yml"):
+        from .chunker_structured import chunk_yaml
+
+        return chunk_yaml(text)
+    # .md и всё остальное (по умолчанию) — текущая md-логика.
+    return _chunk_md(text)
