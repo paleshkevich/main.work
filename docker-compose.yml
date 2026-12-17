@@ -23,11 +23,12 @@ services:
     ports:
       - "127.0.0.1:${BACKEND_PORT:-8000}:8000"
     volumes:
-      - ${MD_HOST_PATH:-./data/md}:/data/md:ro
+      - ${MD_HOST_PATH:-./docs}:/data/docs:ro
     environment:
-      # Единственное env-переопределение (ADR-009): приоритет OLLAMA_LLM_MODEL > config.yaml.
-      # Пустое значение -> backend берёт ollama.llm_model из config.yaml.
-      OLLAMA_LLM_MODEL: ${OLLAMA_LLM_MODEL:-}
+      # Модель генерации (ADR-011): приоритет LLM_BASE_URL/LLM_MODEL > config.yaml.
+      # Пустое значение -> backend берёт llm.base_url / llm.model из config.yaml.
+      LLM_BASE_URL: ${LLM_BASE_URL:-http://host.docker.internal:11434/v1}
+      LLM_MODEL: ${LLM_MODEL:-qwen3:8b}
     extra_hosts:
       - "host.docker.internal:host-gateway"
     depends_on:

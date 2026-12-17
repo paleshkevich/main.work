@@ -1,13 +1,18 @@
-# Параметры подключений и моделей (ADR-005, ADR-009).
+# Параметры подключений и моделей (ADR-005, ADR-009, ADR-011).
 # Единственный источник имени модели эмбеддингов и путей внутри контейнера;
-# в .env выносятся только переменные docker-compose и OLLAMA_LLM_MODEL.
+# в .env выносятся только переменные docker-compose и LLM_BASE_URL/LLM_MODEL
+# (адрес и имя модели генерации, приоритет env > yaml).
+llm:
+  base_url: http://host.docker.internal:11434/v1   # OpenAI-совместимый API генерации
+  model: qwen3:8b                                  # генеративная модель для /api/ask; переопределяется env LLM_MODEL
+  max_tokens: 2048                                 # задел под ToDo-05 (используется там)
 ollama:
-  host: host.docker.internal:11434   # Ollama на хост-машине, вне Docker (ADR-003)
-  model: nomic-v1.5-f16:latest       # эмбеддинги, 768; не менять
-  llm_model: qwen2.5:3b              # генеративная модель для /api/ask; переопределяется env OLLAMA_LLM_MODEL
+  host: host.docker.internal:11434                 # Ollama на хост-машине, вне Docker (ADR-003)
+  model: nomic-v1.5-f16:latest                     # эмбеддинги, 768; не менять
 qdrant:
-  host: qdrant:6333                  # host:port внутри сети compose; загрузчик отрезает порт от host
+  host: qdrant:6333                                # host:port внутри сети compose; загрузчик отрезает порт от host
   port: 6333
   collection: docs
+  vector_size: 768                                 # размерность вектора эмбеддингов
 docs:
-  path: /data/md                     # точка монтирования read-only (ADR-008)
+  path: /data/docs                                 # точка монтирования read-only (ADR-008)

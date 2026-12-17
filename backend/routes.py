@@ -10,7 +10,7 @@
 - 422: пустой query (или из одних пробелов), limit вне 1..50 (pydantic);
 - 502: Ollama или Qdrant недоступны (embed/generate/search);
 - 503: индексация уже выполняется (блокировка параллельного /api/index);
-- 501: llm_model не задан (пуст в config.yaml и env OLLAMA_LLM_MODEL).
+- 501: модель генерации не задана (пуста в config.yaml `llm.model` и env LLM_MODEL).
 
 Подключения берутся из `settings.load_settings()` (config.yaml, ADR-005/009),
 имена моделей в коде не хардкодятся. Пайплайн ADR-005: Парсер -> Backend ->
@@ -152,18 +152,18 @@ def search_endpoint(body: SearchRequest) -> SearchResponse:
 def ask(body: AskRequest) -> AskResponse:
     """Ответ на вопрос: top-k чанков -> промпт -> Ollama /api/generate (stream: false).
 
-    501 — llm_model не задан; 502 — Ollama/Qdrant недоступны.
+    501 — модель генерации не задана; 502 — Ollama/Qdrant недоступны.
     `sources` — ровно те чанки, которые вошли в промпт.
     Пустой результат поиска -> 200 с пояснением (контракт AskResponse
     сохранён), Ollama /api/generate не вызывается вовсе.
     """
     s = load_settings()
-    llm_model = s.ollama.llm_model
+    llm_model = s.llm.model
     if not llm_model or not llm_model.strip():
         raise HTTPException(
             status_code=501,
-            detail="Модель генерации не задана (ollama.llm_model в config.yaml "
-            "или env OLLAMA_LLM_MODEL)",
+            detail="Модель генерации не задана (llm.model в config.yaml "
+            "или env LLM_MODEL)",
         )
 
     chunks = _search_chunks(body.query, body.limit)
