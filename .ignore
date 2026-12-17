@@ -1,0 +1,84 @@
+# --- PYTHON ---
+.venv/
+venv/
+env/
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+*.egg-info/
+.eggs/
+poetry.lock
+uv.lock
+
+# --- REACT / NODE.JS ---
+node_modules/
+dist/
+.next/
+.vite/
+.cache/
+.turbo/
+coverage/
+*.tsbuildinfo
+package-lock.json
+yarn.lock
+pnpm-lock.yaml
+
+# --- DOCKER И ДАННЫЕ КОНТЕЙНЕРОВ ---
+# Важно: Dockerfile и docker-compose.yml остаются доступными для агента!
+**/pgdata/**
+**/postgres_data/**
+**/mysql_data/**
+**/redis_data/**
+**/qdrant_storage/**
+**/volumes/**
+*.tar
+
+# --- СИСТЕМНЫЕ ПАПКИ И IDE ---
+.git/
+.idea/
+.vscode/
+.vs/
+*.iml
+*.swp
+.DS_Store
+Thumbs.db
+
+# --- СЕКРЕТЫ И КОНФИГИ ОКРУЖЕНИЯ ---
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.crt
+*.jks
+*.p12
+application-local.yml
+application-local.properties
+secrets.*
+
+# --- МЕДИА, БИНАРНИКИ, ДАМПЫ И ЛОГИ ---
+*.png
+*.jpg
+*.jpeg
+*.gif
+*.ico
+*.svg
+*.webp
+*.woff
+*.woff2
+*.ttf
+*.eot
+*.pdf
+*.zip
+*.gz
+*.sqlite
+*.db
+*.dump
+logs/
+*.log
+tmp/
+temp/
+prompts/

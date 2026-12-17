@@ -1,0 +1,44 @@
+# IDE / редакторы
+.idea/
+*.sublime*
+
+# OS
+.DS_*
+Thumbs.db
+[Dd]esktop.ini
+
+# Локальные данные (не продукт)
+docs/
+PLAN*.md
+eval/
+project_rag_search-248024-6dca53.md
+report.md
+test/
+
+# Python
+__pycache__/
+*.pyc
+.pytest_cache/
+.venv/
+venv/
+.ruff_cache/
+.env
+!/.env.example
+
+# Node / Vite
+node_modules/
+dist/
+
+# Git-merge артефакты
+*.orig
+*.BACKUP.*
+*.BASE.*
+*.LOCAL.*
+*.REMOTE.*
+*_BACKUP_*.txt
+*_BASE_*.txt
+*_LOCAL_*.txt
+*_REMOTE_*.txt
+
+# Логи
+*.log
