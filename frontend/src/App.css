@@ -1,0 +1,209 @@
+/* Базовая вёрстка: локальные системные шрифты, без внешних CDN (ADR-001) */
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  padding: 0;
+}
+
+body {
+  font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto,
+    'Helvetica Neue', Arial, sans-serif;
+  font-size: 16px;
+  line-height: 1.6;
+  color: #1f2933;
+  background-color: #f5f7fa;
+}
+
+.App {
+  max-width: 800px;
+  margin: 0 auto;
+  padding: 2rem 1.5rem 4rem;
+}
+
+.App-header {
+  text-align: center;
+  margin-bottom: 2rem;
+}
+
+.App-header h1 {
+  font-size: 1.75rem;
+  margin: 0 0 0.5rem;
+  color: #102a43;
+}
+
+.App-subtitle {
+  margin: 0;
+  color: #627d98;
+  font-size: 0.95rem;
+}
+
+/* Форма вопроса */
+
+.ask-form {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+  margin-bottom: 1.5rem;
+}
+
+.question-textarea {
+  width: 100%;
+  min-height: 110px;
+  padding: 0.75rem 1rem;
+  font-family: inherit;
+  font-size: 1rem;
+  line-height: 1.5;
+  color: #102a43;
+  background-color: #ffffff;
+  border: 1px solid #bcccdc;
+  border-radius: 8px;
+  resize: vertical;
+  transition: border-color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.question-textarea:focus {
+  outline: none;
+  border-color: #2680c2;
+  box-shadow: 0 0 0 3px rgba(38, 128, 194, 0.15);
+}
+
+.question-textarea:disabled {
+  background-color: #eef2f6;
+  color: #9fb3c8;
+  cursor: not-allowed;
+  opacity: 0.8;
+}
+
+.ask-button {
+  align-self: flex-end;
+  padding: 0.65rem 2rem;
+  font-family: inherit;
+  font-size: 1rem;
+  font-weight: 600;
+  color: #ffffff;
+  background-color: #2680c2;
+  border: none;
+  border-radius: 8px;
+  cursor: pointer;
+  transition: background-color 0.15s ease;
+}
+
+.ask-button:hover:not(:disabled) {
+  background-color: #1f6ba3;
+}
+
+.ask-button:focus-visible {
+  outline: 2px solid #102a43;
+  outline-offset: 2px;
+}
+
+.ask-button:disabled {
+  background-color: #9fb3c8;
+  cursor: not-allowed;
+  opacity: 0.8;
+}
+
+/* Индикатор загрузки */
+
+.loading {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.75rem 1rem;
+  margin-bottom: 1.5rem;
+  color: #2680c2;
+  background-color: #e6f1fa;
+  border: 1px solid #b3d7f2;
+  border-radius: 8px;
+}
+
+.loading::before {
+  content: '';
+  display: inline-block;
+  width: 1rem;
+  height: 1rem;
+  border: 2px solid #2680c2;
+  border-top-color: transparent;
+  border-radius: 50%;
+  animation: spin 0.9s linear infinite;
+}
+
+@keyframes spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+/* Блок ошибки */
+
+.error {
+  padding: 0.75rem 1rem;
+  margin-bottom: 1.5rem;
+  color: #b3121f;
+  background-color: #fdecec;
+  border: 1px solid #f5b6b6;
+  border-left: 4px solid #cf1124;
+  border-radius: 8px;
+}
+
+/* Результат: ответ и источники */
+
+.result-title {
+  font-size: 1.25rem;
+  margin: 0 0 0.75rem;
+  color: #102a43;
+}
+
+.answer {
+  padding: 1rem 1.25rem;
+  background-color: #ffffff;
+  border: 1px solid #d9e2ec;
+  border-radius: 8px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  text-align: left;
+  margin-bottom: 1.5rem;
+}
+
+.sources-title {
+  font-size: 1.05rem;
+  margin: 0 0 0.5rem;
+  color: #102a43;
+}
+
+.sources-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+}
+
+.source-item {
+  padding: 0.5rem 0.75rem;
+  background-color: #f0f4f8;
+  border: 1px solid #d9e2ec;
+  border-radius: 6px;
+  font-size: 0.9rem;
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+
+.source-path {
+  font-weight: 600;
+  color: #243b53;
+}
+
+.source-header {
+  color: #486581;
+}
+
+.source-score {
+  color: #829ab1;
+}
