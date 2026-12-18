@@ -245,9 +245,12 @@ def _log_ask(question: str, answer: str, result: SearchResult) -> None:
     query_log.log_query(question, result.queries, found, answer)
 
 
-def _ask_core(query: str, limit: int = 5) -> Tuple[str, SearchResult]:
+def _ask_core(query: str, limit: int = 8) -> Tuple[str, SearchResult]:
     """Общее ядро ask-маршрутов (ToDo-06): поиск -> контекст -> генерация.
 
+    Эксперимент ToDo-13/02 (вариант topk): лимит по умолчанию 8 чанков в
+    промпт (было 5), согласован с dense.search; /api/ask с явным limit в
+    теле не меняется (контракт ADR-010/012).
     Возвращает (answer, SearchResult): чанки, вошедшие в контекст, в порядке
     релевантности. Пустой поиск -> (NO_ANSWER, пустой SearchResult) без вызова
     LLM. LLM-отказ (REFUSAL-паттерн из system-промпта «В документах нет

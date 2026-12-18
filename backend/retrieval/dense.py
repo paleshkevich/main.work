@@ -23,9 +23,11 @@ from vector_db import indexer
 from . import Found, RetrievalError, SearchResult
 
 
-def search(query: str, limit: int = 5) -> SearchResult:
+def search(query: str, limit: int = 8) -> SearchResult:
     """Dense top-k: точки Qdrant -> Found в порядке убывания score.
 
+    Эксперимент ToDo-13/02 (вариант topk): лимит по умолчанию 8 чанков
+    в промпт (было 5); в маршрутах /ask дефолт согласован (_ask_core).
     `queries = [query]` — без rewriting (ToDo-13). Ошибки эмбеддинга
     пробрасываются как есть (502 Ollama в routes.py), ошибки поиска ->
     RetrievalError (502 Qdrant в routes.py).
