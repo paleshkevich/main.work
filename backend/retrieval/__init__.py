@@ -2,8 +2,13 @@
 
 Каждый вариант поиска — реализация одного интерфейса `search(query, limit) ->
 SearchResult` в отдельном модуле пакета; маршруты API и журнал запросов
-при смене варианта поиска не правятся ( ToDo-13: BM25, BGE-M3 dense+sparse,
+при смене варианта поиска не правятся (ToDo-13: BM25, BGE-M3 dense+sparse,
 RRF-фьюжн `fusion`, реранкер `rerank`, query rewriting `rewrite`).
+
+Вариант rewrite (ToDo-13/03) активен в `search`: длинный запрос (порог
+`rewrite.threshold_chars` в config.yaml, дефолт 2000 символов) сжимается
+LLM-вызовом в краткий поисковый запрос — он уходит в dense-поиск и в журнал
+(`SearchResult.queries`), исходный текст остаётся вопросом для генерации.
 
 Контракт SearchResult (проверяется тестами backend/tests/retrieval):
 - `found` — список Found в порядке убывания итоговой релевантности (после
@@ -56,13 +61,25 @@ class RetrievalError(Exception):
 def search(query: str, limit: int = 5) -> SearchResult:
     """Единая точка поиска: делегирует активной реализации (сейчас dense).
 
+    Вариант rewrite (ToDo-13/03): длинный запрос (больше `rewrite.threshold_chars`
+    в config.yaml, дефолт 2000 символов) сжимается LLM-вызовом `extract_query`
+    в краткий поисковый запрос — в dense уходит он (`queries[0]`), исходный
+    текст остаётся в вопросе для генерации ответа (routes.py); журнал
+    queries.jsonl получает фактически ушедший в поиск запрос. Короткие запросы
+    идут без rewriting: `queries = [query]`. Ошибки извлечения пробрасываются
+    как есть (RequestException -> 502 Ollama в routes.py).
+
     Варианты поиска (гибрид+RRF, реранк — ToDo-13) подменяются здесь, без
     правок маршрутов и журнала. Ленивый импорт dense: пакет можно расширять,
     не трогая вызывающие модули.
     """
     from .dense import search as _dense_search
+    from .rewrite import extract_query, threshold_chars
 
-    return _dense_search(query, limit)
+    search_query = query
+    if len(query) > threshold_chars():
+        search_query = extract_query(query)
+    return _dense_search(search_query, limit)
 
 
 __all__ = ["Found", "RetrievalError", "SearchResult", "search"]

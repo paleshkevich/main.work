@@ -28,12 +28,15 @@ def search(query: str, limit: int = 8) -> SearchResult:
 
     Эксперимент ToDo-13/02 (вариант topk): лимит по умолчанию 8 чанков
     в промпт (было 5); в маршрутах /ask дефолт согласован (_ask_core).
-    `queries = [query]` — без rewriting (ToDo-13). Ошибки эмбеддинга
+    Поиск выполняется по `queries[0]` — фактическому поисковому запросу:
+    вариант rewrite (ToDo-13/03) передаёт сюда уже переписанный запрос,
+    и он же попадает в журнал (SearchResult.queries). Ошибки эмбеддинга
     пробрасываются как есть (502 Ollama в routes.py), ошибки поиска ->
     RetrievalError (502 Qdrant в routes.py).
     """
+    queries = [query]
     try:
-        vectors = indexer.embed([query])
+        vectors = indexer.embed([queries[0]])
     except (indexer.EmbeddingError, requests_lib.exceptions.RequestException):
         raise
     try:
@@ -42,7 +45,7 @@ def search(query: str, limit: int = 8) -> SearchResult:
         raise RetrievalError(f"Векторное хранилище недоступно: {exc}") from exc
     found = [_map_point(point) for point in points]
     found.sort(key=lambda f: f.score, reverse=True)
-    return SearchResult(found=found, queries=[query])
+    return SearchResult(found=found, queries=queries)
 
 
 def _map_point(point: ScoredPoint) -> Found:
