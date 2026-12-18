@@ -17,6 +17,10 @@ test/
 backend/tests/
 todo/
 logs/
+# questions.jsonl — локальная копия вопросов ТЗ в корне (кладётся вручную
+# из eval/questions.jsonl, дефолт eval/run.py: ROOT/questions.jsonl)
+questions.jsonl
+# eval_results/ НЕ игнорируется — результаты замеров коммитятся по ТЗ
 
 # Python
 __pycache__/

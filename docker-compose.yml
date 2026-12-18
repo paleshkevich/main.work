@@ -24,6 +24,7 @@ services:
       - "127.0.0.1:${BACKEND_PORT:-8000}:8000"
     volumes:
       - ${MD_HOST_PATH:-./docs}:/data/docs:ro
+      - ./logs:/app/logs
     environment:
       # Модель генерации (ADR-011): приоритет LLM_BASE_URL/LLM_MODEL > config.yaml.
       # Пустое значение -> backend берёт llm.base_url / llm.model из config.yaml.
@@ -31,6 +32,16 @@ services:
       LLM_MODEL: ${LLM_MODEL:-qwen3:8b}
     extra_hosts:
       - "host.docker.internal:host-gateway"
+    # На Linux создать ./logs с правами на запись (контейнер пишет от root):
+    #   mkdir -p logs && sudo chown 1000:1000 logs   (uid владельца каталога)
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/health', timeout=5)"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      # Индексация docs/ при старте может занять до 10 минут (ТЗ, ADR-013):
+      # сбои healthcheck в start_period не считаются.
+      start_period: 600s
     depends_on:
       qdrant:
         condition: service_healthy
