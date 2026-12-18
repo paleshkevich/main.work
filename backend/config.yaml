@@ -16,3 +16,5 @@ qdrant:
   vector_size: 768                                 # размерность вектора эмбеддингов
 docs:
   path: /data/docs                                 # точка монтирования read-only (ADR-008)
+logs:
+  path: /app/logs/queries.jsonl                    # журнал запросов (ТЗ: logs/queries.jsonl), ToDo-07

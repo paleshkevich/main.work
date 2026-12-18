@@ -44,6 +44,7 @@ from models import (
     SearchResponse,
     SearchResultItem,
 )
+import query_log
 from settings import Settings, load_settings
 from vector_db import indexer
 
@@ -229,6 +230,27 @@ def _generate_answer(s: Settings, context: str, question: str) -> str:
     return answer
 
 
+def _log_ask(question: str, answer: str, chunks: List[Dict[str, Any]]) -> None:
+    """Журнал запросов ТЗ (ToDo-07): одна JSON-строка в logs/queries.jsonl.
+
+    found — все результаты поиска (не только top-5) в итоговом порядке по
+    score; file — metadata.path (rel-путь от docs/ после ToDo-04); text —
+    контент чанка; queries — пока [question] (без rewriting). Вызывается
+    в ядре _ask_core, чтобы /ask и /api/ask логировались ровно один раз
+    в единый журнал. Журнал — телеметрия: log_query не бросает, сбой записи
+    не влияет на HTTP-ответ.
+    """
+    found = [
+        {
+            "file": str(c["metadata"].get("path", "")),
+            "text": c["content"],
+            "score": c["score"],
+        }
+        for c in sorted(chunks, key=lambda c: c["score"], reverse=True)
+    ]
+    query_log.log_query(question, [question], found, answer)
+
+
 def _ask_core(query: str, limit: int = 5) -> Tuple[str, List[Dict[str, Any]]]:
     """Общее ядро ask-маршрутов (ToDo-06): поиск -> контекст -> генерация.
 
@@ -236,8 +258,10 @@ def _ask_core(query: str, limit: int = 5) -> Tuple[str, List[Dict[str, Any]]]:
     релевантности. Пустой поиск -> (NO_ANSWER, []) без вызова LLM. LLM-отказ
     (REFUSAL-паттерн из system-промпта «В документах нет ответа») нормализуется
     к точной фразе ТЗ — оба маршрута (/ask и /api/ask) дают одинаковый answer.
-    501 — модель генерации не задана; 502 — Ollama/Qdrant/LLM недоступны или
-    LLM вернула некорректный ответ.
+    Каждый отвечённый вопрос (включая отказы) дописывается в журнал
+    logs/queries.jsonl (_log_ask, ToDo-07); при 502 (LLM/сервисы недоступны)
+    записи нет. 501 — модель генерации не задана; 502 — Ollama/Qdrant/LLM
+    недоступны или LLM вернула некорректный ответ.
     """
     s = load_settings()
     llm_model = s.llm.model
@@ -251,8 +275,10 @@ def _ask_core(query: str, limit: int = 5) -> Tuple[str, List[Dict[str, Any]]]:
     chunks = _search_chunks(query, limit)
     if not chunks:
         # Пустой результат поиска — не ошибка запроса: отказ-фраза ТЗ без
-        # генерации (LLM не вызывается вовсе).
-        return NO_ANSWER, []
+        # генерации (LLM не вызывается вовсе). Отказ тоже пишем в журнал.
+        answer = NO_ANSWER
+        _log_ask(query, answer, [])
+        return answer, []
     context = "\n\n---\n\n".join(
         f"[{c['metadata'].get('path', '')} | {c['metadata'].get('header', '')}]\n{c['content']}"
         for c in chunks
@@ -260,6 +286,7 @@ def _ask_core(query: str, limit: int = 5) -> Tuple[str, List[Dict[str, Any]]]:
     answer = _generate_answer(s, context, query)
     if _REFUSAL_RE.match(answer):
         answer = NO_ANSWER
+    _log_ask(query, answer, chunks)
     return answer, chunks
 
 
@@ -312,7 +339,8 @@ async def ask_plain(request: Request) -> Response:
     Тело читается как bytes -> utf-8: длинные вопросы (письмо >16k токенов)
     валидны. Пустое тело -> 422 text/plain. Ошибки ядра (501/502) перехватываются
     и отдаются как text/plain — контракт «оба text/plain», ответ не должен быть
-    похож на JSON (проверка run.py:137). Журнал запросов — ToDo-07.
+    похож на JSON (проверка run.py:137). Запись в журнал queries.jsonl —
+    внутри _ask_core (ToDo-07).
     """
     question = (await request.body()).decode("utf-8")
     if not question.strip():

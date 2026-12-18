@@ -73,11 +73,19 @@ class DocsSettings:
 
 
 @dataclass
+class LogsSettings:
+    """Журнал запросов logs/queries.jsonl (ТЗ, ToDo-07)."""
+
+    path: str
+
+
+@dataclass
 class Settings:
     ollama: OllamaSettings
     llm: LlmSettings
     qdrant: QdrantSettings
     docs: DocsSettings
+    logs: LogsSettings
 
 
 def load_config() -> dict:
@@ -182,6 +190,14 @@ def _build_settings() -> Settings:
 
     docs_path = str(_require(config, "docs", "path"))
 
+    # Журнал запросов (ToDo-07): секция опциональна, чтобы старые конфиги без
+    # `logs:` продолжали работать; дефолт — относительный logs/queries.jsonl
+    # (в контейнере задаётся /app/logs/queries.jsonl).
+    logs_node = config.get("logs")
+    logs_path = "logs/queries.jsonl"
+    if isinstance(logs_node, dict) and logs_node.get("path"):
+        logs_path = str(logs_node["path"])
+
     return Settings(
         ollama=OllamaSettings(host=ollama_host, model=ollama_model),
         llm=LlmSettings(
@@ -196,6 +212,7 @@ def _build_settings() -> Settings:
             vector_size=qdrant_vector_size,
         ),
         docs=DocsSettings(path=docs_path),
+        logs=LogsSettings(path=logs_path),
     )
 
 
