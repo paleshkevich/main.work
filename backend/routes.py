@@ -6,8 +6,14 @@
 - POST /api/search {query, limit=5} -> [{content, metadata, score}];
 - POST /api/ask    {query, limit=5} -> {answer, sources: [{path, header, score}]}.
 
+Контракт ТЗ (ADR-012) — отдельный router без префикса, монтируется в корне:
+- POST /ask        (тело и ответ text/plain) -> ответ + блок «Источники:»
+  с rel-путями; пустой поиск и LLM-отказ -> «В документах нет ответа»
+  без блока источников; ошибки (422/501/502) — тоже text/plain.
+
 Коды ошибок:
 - 422: пустой query (или из одних пробелов), limit вне 1..50 (pydantic);
+  для /ask — пустое тело;
 - 502: Ollama/Qdrant/LLM недоступны (embed/search/generation) или LLM вернула
   некорректный ответ;
 - 503: индексация уже выполняется (блокировка параллельного /api/index);
@@ -22,10 +28,11 @@ Qdrant; каталог документов read-only (ADR-008).
 
 import re
 import threading
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Tuple
 
 import requests
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Request, Response
+from fastapi.responses import PlainTextResponse
 
 from models import (
     AskRequest,
@@ -41,6 +48,14 @@ from settings import Settings, load_settings
 from vector_db import indexer
 
 router = APIRouter()
+
+# Отдельный router без префикса: контрактный POST /ask (text/plain, ТЗ/ADR-012)
+# монтируется в корень приложения, мимо /api. nginx этот путь не маршрутизирует
+# (ADR-004 не меняется) — запрос идёт напрямую в backend :8000.
+plain_router = APIRouter()
+
+# Отказ-фраза ТЗ (дословно): пустой поиск и нормализованный LLM-отказ.
+NO_ANSWER = "В документах нет ответа"
 
 # Одновременно может выполняться только одна индексация: повторный запрос
 # /api/index получает 503, не запускаясь параллельно.
@@ -59,6 +74,18 @@ SYSTEM_PROMPT = (
 # Reasoning-блок qwen3 (<think>...</think>) вырезается из ответа модели:
 # think: false — расширение Ollama, не-Ollama серверы могут его игнорировать.
 _THINK_RE = re.compile(r"<think>.*?</think>", re.DOTALL | re.IGNORECASE)
+
+
+# Служебные ChatML-маркеры <|im_start|>/<|im_end|>: OpenAI-совместимый сервер
+# может не отрезать их сам, тогда они протекают в content (ToDo-06).
+_IM_TOKEN_RE = re.compile(r"<\|im_(?:start|end)\|>")
+
+# REFUSAL-паттерны LLM-отказа: следуя system-промпту, модель начинает ответ с
+# «В документах нет ответа» в разном обрамлении (кавычки, markdown-выделение,
+# продолжение фразы). Начало ответа нормализуется к точной фразе ТЗ в _ask_core.
+_REFUSAL_RE = re.compile(
+    r"^[\W_]*(?:в|во)?\s*документах\s+нет\s+ответа", re.IGNORECASE
+)
 
 
 def _qdrant_available() -> bool:
@@ -193,20 +220,24 @@ def _generate_answer(s: Settings, context: str, question: str) -> str:
         content = None
     if not isinstance(content, str) or not content.strip():
         raise HTTPException(status_code=502, detail="LLM вернула некорректный ответ")
-    answer = _THINK_RE.sub("", content).strip()
+    # Вырезаем reasoning-блоки (см. _THINK_RE), затем ChatML-маркеры
+    # <|im_start|>/<|im_end|>, которые сервер мог не отрезать сам (ToDo-06).
+    answer = _THINK_RE.sub("", content)
+    answer = _IM_TOKEN_RE.sub("", answer).strip()
     if not answer:
         raise HTTPException(status_code=502, detail="LLM вернула некорректный ответ")
     return answer
 
 
-@router.post("/ask", response_model=AskResponse)
-def ask(body: AskRequest) -> AskResponse:
-    """Ответ на вопрос: top-k чанков -> контекст -> LLM /chat/completions.
+def _ask_core(query: str, limit: int = 5) -> Tuple[str, List[Dict[str, Any]]]:
+    """Общее ядро ask-маршрутов (ToDo-06): поиск -> контекст -> генерация.
 
-    501 — модель генерации не задана; 502 — LLM/Qdrant недоступны или LLM
-    вернула некорректный ответ. `sources` — ровно те чанки, которые вошли
-    в контекст. Пустой результат поиска -> 200 с пояснением (контракт
-    AskResponse сохранён), LLM не вызывается вовсе.
+    Возвращает (answer, chunks): чанки, вошедшие в контекст, в порядке
+    релевантности. Пустой поиск -> (NO_ANSWER, []) без вызова LLM. LLM-отказ
+    (REFUSAL-паттерн из system-промпта «В документах нет ответа») нормализуется
+    к точной фразе ТЗ — оба маршрута (/ask и /api/ask) дают одинаковый answer.
+    501 — модель генерации не задана; 502 — Ollama/Qdrant/LLM недоступны или
+    LLM вернула некорректный ответ.
     """
     s = load_settings()
     llm_model = s.llm.model
@@ -217,24 +248,31 @@ def ask(body: AskRequest) -> AskResponse:
             "или env LLM_MODEL)",
         )
 
-    chunks = _search_chunks(body.query, body.limit)
+    chunks = _search_chunks(query, limit)
     if not chunks:
-        # Пустой результат поиска — не ошибка запроса: 200 с понятным answer
-        # и sources=[] (фронтенд пропускает блок «Источники»), генерация LLM
-        # не выполняется вовсе.
-        return AskResponse(
-            answer=(
-                "По запросу ничего не найдено в базе документов. "
-                "Попробуйте переформулировать вопрос или выполните индексацию."
-            ),
-            sources=[],
-        )
+        # Пустой результат поиска — не ошибка запроса: отказ-фраза ТЗ без
+        # генерации (LLM не вызывается вовсе).
+        return NO_ANSWER, []
     context = "\n\n---\n\n".join(
         f"[{c['metadata'].get('path', '')} | {c['metadata'].get('header', '')}]\n{c['content']}"
         for c in chunks
     )
-    answer = _generate_answer(s, context, body.query)
+    answer = _generate_answer(s, context, query)
+    if _REFUSAL_RE.match(answer):
+        answer = NO_ANSWER
+    return answer, chunks
 
+
+@router.post("/ask", response_model=AskResponse)
+def ask(body: AskRequest) -> AskResponse:
+    """JSON-версия для фронтенда (ADR-010): контракт AskResponse сохранён.
+
+    Пустой поиск -> 200, answer = «В документах нет ответа», sources=[]
+    (фронтенд пропускает блок «Источники»), LLM не вызывается. `sources` —
+    ровно те чанки, которые вошли в контекст. Пайплайн общий с /ask —
+    `_ask_core` (ToDo-06).
+    """
+    answer, chunks = _ask_core(body.query, body.limit)
     return AskResponse(
         answer=answer,
         sources=[
@@ -245,4 +283,46 @@ def ask(body: AskRequest) -> AskResponse:
             )
             for c in chunks
         ],
+    )
+
+
+def _format_plain_answer(answer: str, chunks: List[Dict[str, Any]]) -> str:
+    """Ответ в формате ТЗ: answer + блок «Источники» с rel-путями.
+
+    Пути — уникальные metadata.path чанков контекста в порядке релевантности
+    (indexer хранит в metadata.path относительные POSIX-пути от корня docs/).
+    При отказе («В документах нет ответа») блок источников не добавляется.
+    """
+    if answer == NO_ANSWER:
+        return NO_ANSWER
+    paths: List[str] = []
+    for chunk in chunks:
+        path = str(chunk["metadata"].get("path", "")).strip()
+        if path and path not in paths:
+            paths.append(path)
+    if not paths:
+        return answer
+    return answer + "\n\nИсточники:\n- " + "\n- ".join(paths)
+
+
+@plain_router.post("/ask")
+async def ask_plain(request: Request) -> Response:
+    """Контракт ТЗ (ADR-012): POST /ask — тело и ответ text/plain.
+
+    Тело читается как bytes -> utf-8: длинные вопросы (письмо >16k токенов)
+    валидны. Пустое тело -> 422 text/plain. Ошибки ядра (501/502) перехватываются
+    и отдаются как text/plain — контракт «оба text/plain», ответ не должен быть
+    похож на JSON (проверка run.py:137). Журнал запросов — ToDo-07.
+    """
+    question = (await request.body()).decode("utf-8")
+    if not question.strip():
+        return PlainTextResponse("Пустой вопрос", status_code=422)
+    try:
+        answer, chunks = _ask_core(question)
+    except HTTPException as exc:
+        detail = exc.detail if isinstance(exc.detail, str) else "Ошибка обработки запроса"
+        return PlainTextResponse(detail, status_code=exc.status_code)
+    return PlainTextResponse(
+        _format_plain_answer(answer, chunks),
+        media_type="text/plain; charset=utf-8",
     )

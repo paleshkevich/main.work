@@ -1,14 +1,16 @@
 """HTTP API backend (Шаг 6: API).
 
-Маршруты вынесены в `routes.py`; здесь — сборка приложения FastAPI и
-глобальный обработчик ошибок: любые непойманные исключения превращаются
-в JSON 500 без трейсбека в теле ответа (но логируются).
+Маршруты вынесены в `routes.py`; здесь — сборка приложения FastAPI:
+JSON-API под префиксом `/api`, контрактный `POST /ask` (text/plain,
+ТЗ/ADR-012) в корне приложения, и глобальный обработчик ошибок: любые
+непойманные исключения превращаются в JSON 500 без трейсбека в теле
+ответа (но логируются).
 """
 
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 
-from routes import router
+from routes import plain_router, router
 
 app = FastAPI(
     title="docs-qa-system API",
@@ -16,6 +18,9 @@ app = FastAPI(
     version="1.0.0",
 )
 app.include_router(router, prefix="/api")
+# Контрактный POST /ask (text/plain, ТЗ/ADR-012): без префикса /api, nginx
+# этот путь не маршрутизирует — запрос идёт напрямую в backend :8000 (ADR-004).
+app.include_router(plain_router)
 
 
 @app.exception_handler(Exception)
