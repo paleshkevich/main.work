@@ -8,13 +8,19 @@
 `settings.load_settings()`, без хардкода в коде.
 
 Инкрементальность: перед обходом каталога одним пагинированным scroll
-строится снапшот коллекции (path -> file_hash + id точек); дальше хеши
-сравниваются локально, без обращений к Qdrant в цикле по файлам:
+строится снапшот коллекции (metadata.path -> file_hash + id точек); дальше
+хеши сравниваются локально, без обращений к Qdrant в цикле по файлам:
 - совпал     -> файл пропускается (skipped);
 - изменился  -> точки файла удаляются одним delete по списку id,
                новые чанки пишутся батч-апсертами;
 - файл пропал из каталога -> его точки удаляются
                (снапшот-пути минус пройденные пути).
+
+Ключи снапшота, id точек и `metadata.path` — пути относительно корня
+индексации с POSIX-слэшами (`01_obzor/glossariy.md`): точка не зависит от
+корня монтирования. Обходятся файлы с расширениями из `SUPPORTED_SUFFIXES`
+(регистр не важен); старые точки с абсолютными путями мигрируются обычным
+инкрементальным циклом (удаляются как «пропавшие файлы», пишутся новые).
 """
 
 import hashlib
@@ -45,7 +51,9 @@ EMBED_BATCH_SIZE = 32
 EMBED_MAX_RETRIES = 3
 UPSERT_BATCH_SIZE = 128
 SCROLL_PAGE_SIZE = 256
-MD_SUFFIX = ".md"
+# Обход каталога: индексируются все поддерживаемые форматы чанкера (ToDo-03);
+# расширения сравниваются в нижнем регистре.
+SUPPORTED_SUFFIXES = {".md", ".txt", ".csv", ".json", ".yaml", ".yml"}
 
 
 class EmbeddingError(Exception):
@@ -205,28 +213,30 @@ def _existing_points(client: QdrantClient, collection: str, path: str):
 def _upsert_chunks(
     client: QdrantClient,
     collection: str,
-    path: str,
+    rel: str,
+    abs_path: str,
     file_hash: str,
     text: str,
 ) -> int:
     """Чанкование -> эмбеддинги -> upsert точек батчами по UPSERT_BATCH_SIZE.
 
-    Возвращает число записанных чанков. Один upsert на файл — это отдельная
-    сетевая операция на каждый батч, поэтому файлы со многими чанками не
-    упираются в лимит размера запроса.
+    `rel` — путь относительно корня индексации с POSIX-слэшами: он попадает в
+    `metadata.path` и в основу id точки (`rel#chunk_idx`), поэтому id не зависят
+    от корня монтирования. `abs_path` — только чтение файла (выбор стратегии
+    чанкера по расширению). Возвращает число записанных чанков.
     """
-    chunks = chunk_file(path, text)
+    chunks = chunk_file(abs_path, text)
     if not chunks:
         return 0
     vectors = embed([c["content"] for c in chunks])
     points = [
         PointStruct(
-            id=str(uuid.uuid5(uuid.NAMESPACE_URL, f"{path}#{c['chunk_idx']}")),
+            id=str(uuid.uuid5(uuid.NAMESPACE_URL, f"{rel}#{c['chunk_idx']}")),
             vector=vector,
             payload={
                 "content": c["content"],
                 "metadata": {
-                    "path": path,
+                    "path": rel,
                     "header": c["header"],
                     "chunk_idx": c["chunk_idx"],
                     "file_hash": file_hash,
@@ -248,15 +258,18 @@ def _upsert_chunks(
 
 
 def index_directory(root: str) -> IndexReport:
-    """Инкрементальная индексация каталога .md-файлов.
+    """Инкрементальная индексация каталога поддерживаемых файлов.
 
     Однопроходная схема: перед циклом по файлам один пагинированный scroll
-    собирает снапшот коллекции (path -> file_hash + id точек), дальше все
-    сравнения локальны:
+    собирает снапшот коллекции (metadata.path -> file_hash + id точек), дальше
+    все сравнения локальны:
     - совпал sha256 -> пропуск;
     - изменился     -> точки файла удаляются одним delete по списку id,
                        новые чанки пишутся батч-апсертами;
     - файл пропал   -> его точки удаляются (снапшот-пути минус пройденные).
+
+    Ключи снапшота и `metadata.path` — относительные POSIX-пути от `root`;
+    обходятся файлы с расширениями из `SUPPORTED_SUFFIXES` (регистронезависимо).
     """
     ensure_collection()
     client = _get_client()
@@ -265,29 +278,28 @@ def index_directory(root: str) -> IndexReport:
     report = IndexReport()
 
     # 1. Снапшот коллекции: один scroll-цикл вместо N точечных запросов.
+    # Ключи снапшота — те же rel-пути, что пишутся в metadata.path, поэтому
+    # сравнение seen_paths (rel) со снапшотом согласовано.
     snapshot = _collection_snapshot(client, collection)
 
     seen_paths = set()
-    md_files = []
+    files = []
     for dirpath, _dirnames, filenames in os.walk(root):
         for name in sorted(filenames):
-            if name.lower().endswith(MD_SUFFIX):
-                md_files.append(os.path.join(dirpath, name))
+            if name.lower().endswith(tuple(SUPPORTED_SUFFIXES)):
+                files.append(os.path.join(dirpath, name))
 
-    for path in md_files:
-        normalized = os.path.normpath(path)
-        seen_paths.add(normalized)
+    for abs_path in files:
+        rel = os.path.relpath(abs_path, root).replace(os.sep, "/")
+        seen_paths.add(rel)
         try:
-            text = open(path, "r", encoding="utf-8").read()
-            file_hash = _file_hash(path)
+            text = open(abs_path, "r", encoding="utf-8").read()
+            file_hash = _file_hash(abs_path)
         except (OSError, UnicodeDecodeError) as exc:
-            report.errors.append(f"{path}: {exc}")
+            report.errors.append(f"{abs_path}: {exc}")
             continue
 
-        state = snapshot.get(normalized)
-        if state is None:
-            # Нормализуем пути снапшота: Qdrant хранит путь как в payload.
-            state = snapshot.get(path)
+        state = snapshot.get(rel)
         if state is not None and state.file_hash == file_hash:
             report.skipped_files += 1
             continue  # без обращений к Qdrant
@@ -300,13 +312,17 @@ def index_directory(root: str) -> IndexReport:
             )
 
         try:
-            report.chunks += _upsert_chunks(client, collection, path, file_hash, text)
+            report.chunks += _upsert_chunks(
+                client, collection, rel, abs_path, file_hash, text
+            )
         except (EmbeddingError, requests.exceptions.RequestException) as exc:
-            report.errors.append(f"{path}: {exc}")
+            report.errors.append(f"{abs_path}: {exc}")
             continue
         report.indexed_files += 1
 
     # 4. Пропавшие файлы: сравнение множеств (снапшот-пути минус пройденные).
+    # Старые точки с абсолютными metadata.path не совпадут с rel-ключами —
+    # удалятся как «пропавшие», новые запишутся (авто-миграция без спецкода).
     stored_paths = set(snapshot)
     for stale_path in sorted(stored_paths - seen_paths):
         client.delete(
@@ -319,10 +335,12 @@ def index_directory(root: str) -> IndexReport:
 
 
 def _collection_snapshot(client: QdrantClient, collection: str) -> Dict[str, FileState]:
-    """path -> FileState(file_hash, point_ids) одним пагинированным scroll.
+    """metadata.path -> FileState(file_hash, point_ids) одним scroll-циклом.
 
     Вектор не читается, payload выборочный (`metadata`), чтобы не тянуть
-    `embedding` (payload-схема ADR-002 не меняется).
+    `embedding` (payload-схема ADR-002 не меняется). Ключи — значения
+    `metadata.path` как записаны в payload (после ToDo-04 — rel-пути;
+    точки с абсолютными путями удаляются при первом прогоне как «пропавшие»).
     """
     snapshot: Dict[str, FileState] = {}
     offset = None
