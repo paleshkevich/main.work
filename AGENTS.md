@@ -50,6 +50,7 @@
 - Замеры качества поиска (см. ТЗ; нужна Ollama с моделью генерации из `LLM_MODEL`):
   - Бейзлайн-агент на grep: `python eval/run.py --baseline`
   - Собственный вариант поиска: счётчик токенов `python eval/proxy.py` (отдельным процессом), запуск приложения с `LLM_BASE_URL=http://host.docker.internal:11500/v1`, затем `python eval/run.py --name <variant>`
+  - После изменений поиска запускайте eval через skill `.opencode/skill/eval` и сравнивайте с прошлым результатом: `python scripts/compare_eval.py <старый.json> <новый.json>` (дельты summary, построчные дельты, деградации)
 - Автотестов фронтенда нет — проверка ручная (ADR-010).
 - *(При добавлении тестов и линтеров — дописать сюда актуальные команды `pytest` / `ruff`)*
 
