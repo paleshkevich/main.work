@@ -32,9 +32,9 @@ from typing import Dict, List
 from .metadata import extract_metadata
 
 # Лимит размера чанка в символах (с текстом заголовка — не больше MAX_CHUNK_SIZE).
-MAX_CHUNK_SIZE = 1600
+MAX_CHUNK_SIZE = 2400
 
-# Приближение ~4 символа на токен: 1600 символов ~ 400 токенов на чанк.
+# Приближение ~4 символа на токен: 2400 символов ~ 600 токенов на чанк.
 
 _FENCE_RE = re.compile(r"^(\s*)(`{3,}|~{3,})")
 
