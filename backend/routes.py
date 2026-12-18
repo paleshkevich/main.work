@@ -8,15 +8,19 @@
 
 Коды ошибок:
 - 422: пустой query (или из одних пробелов), limit вне 1..50 (pydantic);
-- 502: Ollama или Qdrant недоступны (embed/generate/search);
+- 502: Ollama/Qdrant/LLM недоступны (embed/search/generation) или LLM вернула
+  некорректный ответ;
 - 503: индексация уже выполняется (блокировка параллельного /api/index);
 - 501: модель генерации не задана (пуста в config.yaml `llm.model` и env LLM_MODEL).
 
-Подключения берутся из `settings.load_settings()` (config.yaml, ADR-005/009),
-имена моделей в коде не хардкодятся. Пайплайн ADR-005: Парсер -> Backend ->
-Ollama -> Backend -> Qdrant; каталог документов read-only (ADR-008).
+Подключения берутся из `settings.load_settings()` (config.yaml, ADR-005/009/011),
+имена моделей в коде не хардкодятся. Генерация — OpenAI-совместимый
+POST {llm.base_url}/chat/completions (ADR-011, ToDo-05); эмбеддинги — нативный
+Ollama /api/embed. Пайплайн ADR-005: Парсер -> Backend -> Ollama -> Backend ->
+Qdrant; каталог документов read-only (ADR-008).
 """
 
+import re
 import threading
 from typing import Any, Dict, List
 
@@ -33,7 +37,7 @@ from models import (
     SearchResponse,
     SearchResultItem,
 )
-from settings import load_settings
+from settings import Settings, load_settings
 from vector_db import indexer
 
 router = APIRouter()
@@ -45,12 +49,16 @@ _index_lock = threading.Lock()
 # Таймаут генерации LLM: генерация ответа может быть заметно дольше эмбеддингов.
 LLM_TIMEOUT = 300
 
-LLM_PROMPT_TEMPLATE = (
-    "Ты — ассистент, отвечающий на вопросы по базе Markdown-документов. "
-    "Отвечай на русском языке, опираясь только на приведённый контекст. "
-    "Если контекста недостаточно для ответа, так и напиши.\n\n"
-    "Контекст:\n{context}\n\nВопрос: {query}\n\nОтвет:"
+SYSTEM_PROMPT = (
+    "Ты — ассистент по базе документов. Отвечай по-русски, кратко и точно, "
+    "опираясь только на приведённый контекст. Если ответа в контексте нет — "
+    "так и напиши: „В документах нет ответа“. Не выдумывай факты, "
+    "не добавляй информацию извне."
 )
+
+# Reasoning-блок qwen3 (<think>...</think>) вырезается из ответа модели:
+# think: false — расширение Ollama, не-Ollama серверы могут его игнорировать.
+_THINK_RE = re.compile(r"<think>.*?</think>", re.DOTALL | re.IGNORECASE)
 
 
 def _qdrant_available() -> bool:
@@ -148,14 +156,57 @@ def search_endpoint(body: SearchRequest) -> SearchResponse:
     return [SearchResultItem(**item) for item in _search_chunks(body.query, body.limit)]
 
 
+def _generate_answer(s: Settings, context: str, question: str) -> str:
+    """Генерация ответа: OpenAI-совместимый POST {llm.base_url}/chat/completions.
+
+    Адрес подставляется проверяющими через LLM_BASE_URL и не обязан быть
+    нативной Ollama, поэтому endpoint — /chat/completions, а не /api/generate
+    (ADR-011, ToDo-05). temperature=0 и seed=1 — воспроизводимость; max_tokens —
+    из config.yaml (llm.max_tokens). `think: false` — расширение Ollama для
+    отключения reasoning у qwen3; строгие OpenAI-совместимые серверы игнорируют
+    неизвестные поля. Ошибки сети/HTTP -> HTTP 502; ответ без choices или с
+    пустым content -> HTTP 502. Reasoning-блоки <think>...</think> вырезаются.
+    """
+    body = {
+        "model": s.llm.model,
+        "messages": [
+            {"role": "system", "content": SYSTEM_PROMPT},
+            {"role": "user", "content": f"Контекст:\n{context}\n\nВопрос: {question}"},
+        ],
+        "stream": False,
+        "temperature": 0,
+        "seed": 1,
+        "max_tokens": s.llm.max_tokens,
+        # Расширение Ollama: отключить reasoning у qwen3. Строгие
+        # OpenAI-совместимые серверы игнорируют неизвестные поля.
+        "think": False,
+    }
+    try:
+        response = requests.post(s.llm.chat_url, json=body, timeout=LLM_TIMEOUT)
+        response.raise_for_status()
+        data = response.json()
+    except requests.exceptions.RequestException as exc:
+        _raise_unavailable(exc, "LLM")
+    try:
+        content = data["choices"][0]["message"]["content"]
+    except (KeyError, IndexError, TypeError):
+        content = None
+    if not isinstance(content, str) or not content.strip():
+        raise HTTPException(status_code=502, detail="LLM вернула некорректный ответ")
+    answer = _THINK_RE.sub("", content).strip()
+    if not answer:
+        raise HTTPException(status_code=502, detail="LLM вернула некорректный ответ")
+    return answer
+
+
 @router.post("/ask", response_model=AskResponse)
 def ask(body: AskRequest) -> AskResponse:
-    """Ответ на вопрос: top-k чанков -> промпт -> Ollama /api/generate (stream: false).
+    """Ответ на вопрос: top-k чанков -> контекст -> LLM /chat/completions.
 
-    501 — модель генерации не задана; 502 — Ollama/Qdrant недоступны.
-    `sources` — ровно те чанки, которые вошли в промпт.
-    Пустой результат поиска -> 200 с пояснением (контракт AskResponse
-    сохранён), Ollama /api/generate не вызывается вовсе.
+    501 — модель генерации не задана; 502 — LLM/Qdrant недоступны или LLM
+    вернула некорректный ответ. `sources` — ровно те чанки, которые вошли
+    в контекст. Пустой результат поиска -> 200 с пояснением (контракт
+    AskResponse сохранён), LLM не вызывается вовсе.
     """
     s = load_settings()
     llm_model = s.llm.model
@@ -182,25 +233,7 @@ def ask(body: AskRequest) -> AskResponse:
         f"[{c['metadata'].get('path', '')} | {c['metadata'].get('header', '')}]\n{c['content']}"
         for c in chunks
     )
-    prompt = LLM_PROMPT_TEMPLATE.format(context=context, query=body.query)
-
-    try:
-        response = requests.post(
-            f"{s.ollama.base_url}/api/generate",
-            json={
-                "model": llm_model,
-                "prompt": prompt,
-                "stream": False,
-            },
-            timeout=LLM_TIMEOUT,
-        )
-        response.raise_for_status()
-        data = response.json()
-    except requests.exceptions.RequestException as exc:
-        _raise_unavailable(exc, "Ollama")
-    answer = data.get("response")
-    if not isinstance(answer, str) or not answer.strip():
-        raise HTTPException(status_code=502, detail="Ollama вернула некорректный ответ /api/generate")
+    answer = _generate_answer(s, context, body.query)
 
     return AskResponse(
         answer=answer,

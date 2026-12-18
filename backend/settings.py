@@ -38,10 +38,15 @@ class OllamaSettings:
 
 @dataclass
 class LlmSettings:
-    """Модель генерации через OpenAI-совместимый API (ADR-011)."""
+    """Модель генерации через OpenAI-совместимый API (ADR-011).
+
+    `max_tokens` — лимит токенов ответа, из config.yaml (llm.max_tokens),
+    без хардкода (ToDo-05).
+    """
 
     base_url: str
     model: str
+    max_tokens: int
 
     @property
     def chat_url(self) -> str:
@@ -147,6 +152,15 @@ def _build_settings() -> Settings:
     )
     llm_model = _nonempty_env(LLM_MODEL_ENV) or str(_require(config, "llm", "model"))
 
+    llm_max_tokens_raw = _require(config, "llm", "max_tokens")
+    try:
+        llm_max_tokens = int(llm_max_tokens_raw)
+    except (TypeError, ValueError):
+        raise ConfigError(
+            f"Ключ llm.max_tokens в {CONFIG_PATH} должен быть целым числом, "
+            f"получено: {llm_max_tokens_raw!r}"
+        )
+
     qdrant_host = _strip_port(str(_require(config, "qdrant", "host")))
     qdrant_port_raw = _require(config, "qdrant", "port")
     try:
@@ -170,7 +184,11 @@ def _build_settings() -> Settings:
 
     return Settings(
         ollama=OllamaSettings(host=ollama_host, model=ollama_model),
-        llm=LlmSettings(base_url=llm_base_url, model=llm_model),
+        llm=LlmSettings(
+            base_url=llm_base_url,
+            model=llm_model,
+            max_tokens=llm_max_tokens,
+        ),
         qdrant=QdrantSettings(
             host=qdrant_host,
             port=qdrant_port,
