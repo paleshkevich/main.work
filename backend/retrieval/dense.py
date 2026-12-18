@@ -18,7 +18,6 @@ from typing import List
 
 import requests as requests_lib
 from qdrant_client.models import ScoredPoint
-
 from vector_db import indexer
 
 from . import Found, RetrievalError, SearchResult

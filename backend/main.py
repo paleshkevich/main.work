@@ -16,10 +16,9 @@ import asyncio
 import os
 from contextlib import asynccontextmanager
 
+import vector_db.indexer as indexer
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
-
-import vector_db.indexer as indexer
 from routes import plain_router, router
 from settings import load_settings
 

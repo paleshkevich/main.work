@@ -34,10 +34,11 @@ import re
 import threading
 from typing import List, Tuple
 
+import query_log
 import requests
+import retrieval
 from fastapi import APIRouter, HTTPException, Request, Response
 from fastapi.responses import PlainTextResponse
-
 from models import (
     AskRequest,
     AskResponse,
@@ -48,9 +49,7 @@ from models import (
     SearchResponse,
     SearchResultItem,
 )
-import query_log
-import retrieval
-from retrieval import Found, SearchResult
+from retrieval import SearchResult
 from settings import Settings, load_settings
 from vector_db import indexer
 

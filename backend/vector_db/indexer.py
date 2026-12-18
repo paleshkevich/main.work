@@ -30,6 +30,7 @@ from dataclasses import dataclass, field
 from typing import Dict, List, Optional
 
 import requests
+from parser.chunker import chunk_file
 from qdrant_client import QdrantClient
 from qdrant_client.models import (
     Distance,
@@ -41,8 +42,6 @@ from qdrant_client.models import (
     PointStruct,
     VectorParams,
 )
-
-from parser.chunker import chunk_file
 from settings import load_settings
 
 # --- Константы пайплайна ---------------------------------------------------
@@ -177,7 +176,9 @@ def _embed_batch(url: str, model: str, batch: List[str]) -> List[List[float]]:
         except requests.exceptions.RequestException as exc:
             last_exc = exc
     if isinstance(last_exc, requests.exceptions.RequestException):
-        raise EmbeddingError(f"Ollama недоступна после {EMBED_MAX_RETRIES} попыток: {last_exc}") from last_exc
+        raise EmbeddingError(
+            f"Ollama недоступна после {EMBED_MAX_RETRIES} попыток: {last_exc}"
+        ) from last_exc
     raise last_exc  # type: ignore[misc]
 
 

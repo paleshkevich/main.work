@@ -20,6 +20,7 @@ from typing import List, Optional
 
 from .chunker import MAX_CHUNK_SIZE, Chunk
 
+
 # Строка-комментарий: начинается с `#` (после возможных пробелов).
 def _is_comment(line: str) -> bool:
     return line.lstrip().startswith("#")
