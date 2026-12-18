@@ -1,87 +1,144 @@
----
-# Docs QA System
+# RAG-система ответов на вопросы по базе документов (ИПК)
 
-## 0. Подготовка
-Перед запуском подготовьте данные и LLM:
-1. **Документы:** поместите корпус (`.md`-файлы) в `./docs` — это корпус ТЗ `project_rag_search`. Контейнер `backend` монтирует его read-only как `/data/docs:ro` (`./docs:/data/docs:ro`, ADR-008 в новой редакции). При необходимости переопределите путь на хосте через `MD_HOST_PATH` в `.env` (шаблон — `.env.example`, ADR-009/ADR-011).
-2. **LLM (Ollama):** на хост-машине должна быть запущена Ollama, доступная из контейнеров как `host.docker.internal:11434` (ADR-003):
-   - модель генерации задаётся переменными окружения `LLM_BASE_URL` и `LLM_MODEL` (по умолчанию `http://host.docker.internal:11434/v1` и `qwen3:8b`, ADR-011); проверяющие подставляют свой адрес;
-   - модель эмбеддингов задаётся в `backend/config.yaml` (`ollama.model`, ADR-011 — может меняться в экспериментах, размерность берётся из `qdrant.vector_size`), вытягивается Ollama автоматически при первом обращении.
-3. **Журнал:** на каждый вопрос backend дописывает строку в `logs/queries.jsonl` (volume, файл виден вне контейнера, ADR-012).
-4. **Фронтенд** — dev-инструмент; обязательный контракт проверки — API `POST /ask` (text/plain, порт `8000`, ADR-012).
+Локальная (полностью офлайн, ADR-001) RAG-система Question Answering по базе
+знаний Института плоской космологии — корпус ТЗ `project_rag_search`. Пайплайн
+ответа: **поиск релевантных чанков (dense, Qdrant) → контекст в промпт →
+генерация qwen3:8b (Ollama) → ответ + источники**. Документы индексируются
+автоматически при старте backend, инкрементально (ADR-013).
 
-## 1. Запуск системы
-1. Убедитесь, что Docker Desktop запущен
-2. Выполните команду:
-   ```bash
-   docker-compose up -d --build
-   ```
-3. Дождитесь завершения сборки контейнеров
+Документация: архитектура — [ARCHITECTURE.md](ARCHITECTURE.md), сводный реестр
+решений — [DECISIONS.md](DECISIONS.md), ADR — `.ai/adr/`.
 
-## 2. Проверка статуса
+## Требования
+
+- **Docker Desktop** (с Compose).
+- **Ollama на хост-машине** (вне Docker, ADR-003): контейнеры обращаются к ней
+  по `host.docker.internal:11434`. Ориентир по железу: GPU с 12 ГБ VRAM —
+  комфортная скорость генерации; 8 ГБ — работает, но медленнее.
+- **Python 3.10+** на хосте — только для тестов и eval; само приложение живёт
+  в Docker.
+
+## Подготовка данных (до запуска)
+
+Материалы задания кладутся в корень проекта руками — это локальные материалы,
+в git они не входят.
+
+1. **База знаний**: создайте в корне папку `docs/` и положите туда файлы базы
+   знаний из комплекта задания (поддерживаются форматы `md`, `txt`, `csv`,
+   `json`, `yaml`). Папка монтируется в контейнер backend read-only
+   (`${MD_HOST_PATH:-./docs}:/data/docs:ro`, ADR-008) и индексируется
+   автоматически при старте backend (ADR-013, до 10 минут на первый прогон).
+2. **Вопросы и eval** (для прогонов проверки): `questions.jsonl` — в корень
+   проекта, каталог `eval/` — рядом (команда проверки из ТЗ, read-only).
+3. **Журнал**: `logs/queries.jsonl` создаётся backend автоматически
+   (volume `./logs`).
+
+## Настройка Ollama
+
 ```bash
-docker-compose ps
-```
-Ожидаемый результат: все контейнеры в состоянии `Up`
+ollama pull qwen3:8b                # модель генерации (дефолт LLM_MODEL)
+ollama pull nomic-v1.5-f16:latest   # модель эмбеддингов (backend/config.yaml, 768; до перехода на BGE-M3)
 
-## 3. Просмотр логов
+# контекст 16k по ТЗ — задать до старта Ollama:
+OLLAMA_CONTEXT_LENGTH=16384 ollama serve
+```
+
+- **Windows (PowerShell):** `setx OLLAMA_CONTEXT_LENGTH 16384` и перезапустить
+  Ollama — переменная читается при старте сервиса.
+- **Linux:** запустить Ollama с `OLLAMA_HOST=0.0.0.0`, чтобы контейнеры её
+  видели (`extra_hosts: ["host.docker.internal:host-gateway"]` уже добавлен в
+  docker-compose.yml).
+
+## Запуск
+
 ```bash
-docker-compose logs --tail=50 backend
+docker-compose up -d --build
+docker-compose logs --tail=50 backend   # дождаться индексации (до 10 минут при первом старте)
 ```
-Проверьте, что нет ошибок в логах
 
-## 4. Фронтенд
-### 4.1. Режим разработки (Vite dev-server)
-1. Убедитесь, что backend запущен и доступен на `http://localhost:8000`.
-2. Перейдите в директорию frontend и установите зависимости:
-   ```bash
-   cd frontend
-   npm install
-   ```
-3. Запустите dev-сервер:
-   ```bash
-   npm run dev
-   ```
-4. Откройте браузер по адресу http://localhost:5173 — запросы к `/api` проксируются на `http://localhost:8000` (ADR-010).
-5. Сборка статики: `npm run build` (результат в `frontend/dist/`).
+Проверка контракта ТЗ — `POST /ask`: тело и ответ `text/plain` (не JSON), порт
+`8000`, до 5 минут на ответ (ADR-012). В Windows PowerShell — `curl.exe`:
 
-### 4.2. Через Docker
-- http://localhost:8080 — через корневой nginx (`/` → frontend, `/api` → backend)
-- http://localhost:3000 — напрямую на контейнер `frontend` (внутренний nginx со статикой); дублирует nginx:8080, используйте только для отладки
-
-## 5. Проверка Nginx
 ```bash
-curl.exe -I http://localhost:8080
+curl.exe -X POST http://localhost:8000/ask -H "Content-Type: text/plain" --data "Кто основал Институт плоской космологии?"
 ```
-Ожидаемый ответ: `200 OK`
 
-## 6. Тесты
-Тесты backend выполняются на хосте (вне Docker):
+Ответ содержит текст и блок «Источники:» (пути относительно `docs/`); если
+ответа в базе нет — дословно «В документах нет ответа» без источников.
+
+Веб-интерфейс — dev-инструмент (обязательный контракт проверки — API):
+http://localhost:8080 — единая точка входа nginx (`/` → frontend,
+`/api` → backend; вопросы уходят через `/api/ask`).
+
+Все порты публикуются только на `127.0.0.1`: `8000` backend, `8080` nginx,
+`3000` frontend, `6333` Qdrant.
+
+## Примеры вопросов
+
+| Вопрос | Ожидаемое в ответе |
+|---|---|
+| Кто основал Институт плоской космологии? | Аркадий Никанорович Квадратов; устав утверждён 12 марта 1889 года |
+| Какое актуальное значение постоянной Разбегания? | H₂ = 64,9 ± 1,3 (проект ТОНКИЙ ЛУЧ, 2016–2019) |
+| Как зовут кошку с обсерватории «Касательная»? | Абсцисса (журнал наблюдений «Касательная», 2023) |
+| Когда была открыта Туманность Штрих? | 2 октября 1897 года |
+| Кто написал роман «Война и мир»? | «В документах нет ответа» — отказ-вопрос: темы нет в базе |
+
+## Переменные окружения
+
+Шаблон — `.env.example` (скопировать в `.env`; `.env` не коммитится, ADR-009).
+
+| Переменная | Дефолт | Назначение |
+|---|---|---|
+| `LLM_BASE_URL` | `http://host.docker.internal:11434/v1` | адрес OpenAI-совместимого API генерации (приоритет env > `backend/config.yaml`, ADR-011) |
+| `LLM_MODEL` | `qwen3:8b` | имя модели генерации |
+| `MD_HOST_PATH` | `./docs` | папка с документами на хосте (монтируется read-only как `/data/docs`) |
+| `NGINX_PORT` / `BACKEND_PORT` / `FRONTEND_PORT` / `QDRANT_PORT` | `8080` / `8000` / `3000` / `6333` | публикуемые порты (только `127.0.0.1`) |
+
+Модель эмбеддингов и пути внутри контейнера в env не выносятся — они задаются
+только в `backend/config.yaml` (`ollama.model`, `qdrant.vector_size`,
+`/data/docs`, `qdrant:6333`, `host.docker.internal:11434`, ADR-011).
+
+## Журнал и результаты
+
+- **Журнал запросов**: `logs/queries.jsonl` — на каждый вопрос дописывается
+  JSON-строка `{question, queries, found, answer}` (ADR-012); `found[*].file` —
+  путь относительно `docs/`. Журнал читает eval.
+- **Результаты замеров**: `eval_results/<дата>_<вариант>.json` — по ТЗ
+  коммитятся в git.
+
+## Оценка качества (eval)
+
+Качество поиска и ответов измеряется командой `eval/` (read-only) по вопросам
+из `questions.jsonl`: доля верных ответов, качество поиска, время, токены.
+Нужна запущенная Ollama с моделью генерации из `LLM_MODEL`:
+
 ```bash
-pip install -r backend/requirements-dev.txt
-python -m pytest backend/tests -v
+python eval/proxy.py                     # счётчик токенов, порт 11500 -> Ollama
+python eval/run.py --name <вариант>      # прогон приложения, результат в eval_results/
+python eval/run.py --baseline            # бейзлайн-агент на grep
+python scripts/compare_eval.py <старый.json> <новый.json>   # сравнение прогонов
 ```
-`requirements-dev.txt` включает prod-зависимости плюс `pytest` и `httpx` (нужен для `fastapi.testclient`). Тестов фронтенда нет — проверка ручная (ADR-010).
+
+Подробная инструкция — `.opencode/skill/eval/SKILL.md`.
+
+## Тесты и линтер
+
+```bash
+pip install -r backend/requirements-dev.txt   # prod-зависимости + pytest, httpx
+python -m pytest backend/tests -v             # тесты backend (на хосте, вне Docker)
+ruff check backend/                           # линтер (конфиг в pyproject.toml)
+```
+
+CI (GitHub Actions, `.github/workflows/ci.yml`) на каждый push/PR запускает
+`ruff check backend/` и `python -m pytest backend/tests -v`. Автотестов
+фронтенда нет — проверка ручная (ADR-010).
 
 ## Соблюдение ADR
-- [ADR-001] Локальная работа без облачных сервисов
-- [ADR-002] Используется Qdrant как векторное хранилище
-- [ADR-003] Ollama запущен на хосте через host.docker.internal
-- [ADR-004] Nginx как reverse-proxy: `/` → frontend, `/api` → backend
-- [ADR-005] Поток данных через Backend
-- [ADR-009] `.env` только для docker-compose-переменных и `OLLAMA_LLM_MODEL`; подключения и модели — в `backend/config.yaml`
-- [ADR-007] Каталоги `parser/` и `vector_db/` перенесены в `backend/`, контекст сборки backend — `./backend`
-- [ADR-008] Путь к документам на хосте задаётся MD_HOST_PATH (по умолчанию `./docs` — корпус ТЗ), монтирование в контейнер `/data/docs` read-only (заменяет ADR-006)
-- [ADR-011] Модель генерации — env `LLM_BASE_URL`/`LLM_MODEL` (приоритет env > config); модель эмбеддингов и пути контейнера — в `backend/config.yaml`
-- [ADR-012] Контракт ТЗ: `POST /ask` (text/plain, :8000), журнал `logs/queries.jsonl`, источники — пути относительно `docs/`
-- [ADR-013] Автозапуск индексации при старте backend (lifespan), инкрементально; `POST /api/index` остаётся
-- [ADR-010] Фронтенд — Vite + React, запросы только по относительному `/api`, статика в multistage-образе `node:20-alpine` → `nginx:alpine` на порту 3000
 
-> **Внимание:** Все изменения в документации должны соответствовать ADR-001-ADR-013. Проверьте, что:
-> - Нет ссылок на облачные сервисы
-> - Используется Qdrant как единственное векторное хранилище
-> - Ollama доступна через host.docker.internal; модель генерации — через `LLM_BASE_URL`/`LLM_MODEL` (ADR-011)
-> - Индексация документов происходит инкрементально и запускается автоматически при старте (ADR-013)
-> - Фронтенд не выполняет прямой доступ к Qdrant и Ollama и обращается к backend только по `/api`
-> - Документы доступны только для чтения (`./docs:/data/docs:ro`)
-> - Порты всех сервисов публикуются только на `127.0.0.1` (наружу — единая точка входа nginx:8080); доступ из LAN закрыт
+Система следует ADR-001…ADR-013 (`.ai/adr/`, сводка в `DECISIONS.md`): локальная
+работа без облачных сервисов (ADR-001), Qdrant как единственное векторное
+хранилище (ADR-002), Ollama на хосте через `host.docker.internal` (ADR-003),
+nginx: `/` → frontend, `/api` → backend (ADR-004), поток данных через backend
+(ADR-005), документы read-only (ADR-008), env-граница `LLM_BASE_URL`/`LLM_MODEL`
+(ADR-011), контракт `POST /ask` и журнал (ADR-012), автозапуск индексации
+(ADR-013), фронтенд только через `/api` (ADR-010).
