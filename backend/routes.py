@@ -24,11 +24,15 @@
 POST {llm.base_url}/chat/completions (ADR-011, ToDo-05); эмбеддинги — нативный
 Ollama /api/embed. Пайплайн ADR-005: Парсер -> Backend -> Ollama -> Backend ->
 Qdrant; каталог документов read-only (ADR-008).
+
+Поиск вынесен в единый слой `retrieval` (ToDo-09): маршруты и журнал зовут
+только `retrieval.search` (контракт SearchResult(found, queries)); здесь
+остаётся лишь трансляция ошибок сервисов в HTTP-коды (502 Ollama/Qdrant).
 """
 
 import re
 import threading
-from typing import Any, Dict, List, Tuple
+from typing import List, Tuple
 
 import requests
 from fastapi import APIRouter, HTTPException, Request, Response
@@ -45,6 +49,8 @@ from models import (
     SearchResultItem,
 )
 import query_log
+import retrieval
+from retrieval import Found, SearchResult
 from settings import Settings, load_settings
 from vector_db import indexer
 
@@ -150,38 +156,31 @@ def index() -> IndexResponse:
         _index_lock.release()
 
 
-def _search_chunks(query: str, limit: int) -> List[Dict[str, Any]]:
-    """Общий шаг search/ask: эмбеддинг запроса (Ollama) -> поиск (Qdrant).
+def _retrieval_search(query: str, limit: int) -> SearchResult:
+    """Единая точка поиска (ToDo-09): retrieval.search + маппинг ошибок в HTTP.
 
-    Ошибки сервисов -> HTTP 502. Возвращает payload-словари точек
-    ({content, metadata, score}) в порядке релевантности.
+    Слой retrieval возвращает SearchResult (Found в порядке релевантности);
+    здесь только трансляция ошибок сервисов в коды API: ошибки эмбеддинга
+    (EmbeddingError/RequestException) -> 502 Ollama, ошибки хранилища
+    (RetrievalError) -> 502 Qdrant. Непредвиденные исключения не глотаются —
+    глобальный обработчик main.py отдаёт 500.
     """
     try:
-        vectors = indexer.embed([query])
+        return retrieval.search(query, limit)
     except (indexer.EmbeddingError, requests.exceptions.RequestException) as exc:
         _raise_unavailable(exc, "Ollama")
-    try:
-        points = indexer.search(vectors[0], limit=limit)
-    except Exception as exc:
+    except retrieval.RetrievalError as exc:
         _raise_unavailable(exc, "Qdrant")
-    results: List[Dict[str, Any]] = []
-    for point in points:
-        payload = point.payload if isinstance(point.payload, dict) else {}
-        metadata = payload.get("metadata")
-        results.append(
-            {
-                "content": str(payload.get("content", "")),
-                "metadata": metadata if isinstance(metadata, dict) else {},
-                "score": float(point.score) if point.score is not None else 0.0,
-            }
-        )
-    return results
 
 
 @router.post("/search", response_model=SearchResponse)
 def search_endpoint(body: SearchRequest) -> SearchResponse:
     """Векторный поиск: top-k чанков с content, metadata и score."""
-    return [SearchResultItem(**item) for item in _search_chunks(body.query, body.limit)]
+    result = _retrieval_search(body.query, body.limit)
+    return [
+        SearchResultItem(content=f.text, metadata=f.metadata, score=f.score)
+        for f in result.found
+    ]
 
 
 def _generate_answer(s: Settings, context: str, question: str) -> str:
@@ -230,38 +229,34 @@ def _generate_answer(s: Settings, context: str, question: str) -> str:
     return answer
 
 
-def _log_ask(question: str, answer: str, chunks: List[Dict[str, Any]]) -> None:
+def _log_ask(question: str, answer: str, result: SearchResult) -> None:
     """Журнал запросов ТЗ (ToDo-07): одна JSON-строка в logs/queries.jsonl.
 
-    found — все результаты поиска (не только top-5) в итоговом порядке по
-    score; file — metadata.path (rel-путь от docs/ после ToDo-04); text —
-    контент чанка; queries — пока [question] (без rewriting). Вызывается
-    в ядре _ask_core, чтобы /ask и /api/ask логировались ровно один раз
-    в единый журнал. Журнал — телеметрия: log_query не бросает, сбой записи
-    не влияет на HTTP-ответ.
+    found — все результаты поиска (не только top-5) в итоговом порядке
+    релевантности: file — Found.file (metadata.path, rel-путь от docs/ после
+    ToDo-04); text — контент чанка; queries — фактически использованные
+    запросы из SearchResult.queries ( ToDo-09; без rewriting — [question]).
+    Вызывается в ядре _ask_core, чтобы /ask и /api/ask логировались ровно
+    один раз в единый журнал. Журнал — телеметрия: log_query не бросает,
+    сбой записи не влияет на HTTP-ответ.
     """
     found = [
-        {
-            "file": str(c["metadata"].get("path", "")),
-            "text": c["content"],
-            "score": c["score"],
-        }
-        for c in sorted(chunks, key=lambda c: c["score"], reverse=True)
+        {"file": f.file, "text": f.text, "score": f.score} for f in result.found
     ]
-    query_log.log_query(question, [question], found, answer)
+    query_log.log_query(question, result.queries, found, answer)
 
 
-def _ask_core(query: str, limit: int = 5) -> Tuple[str, List[Dict[str, Any]]]:
+def _ask_core(query: str, limit: int = 5) -> Tuple[str, SearchResult]:
     """Общее ядро ask-маршрутов (ToDo-06): поиск -> контекст -> генерация.
 
-    Возвращает (answer, chunks): чанки, вошедшие в контекст, в порядке
-    релевантности. Пустой поиск -> (NO_ANSWER, []) без вызова LLM. LLM-отказ
-    (REFUSAL-паттерн из system-промпта «В документах нет ответа») нормализуется
-    к точной фразе ТЗ — оба маршрута (/ask и /api/ask) дают одинаковый answer.
-    Каждый отвечённый вопрос (включая отказы) дописывается в журнал
-    logs/queries.jsonl (_log_ask, ToDo-07); при 502 (LLM/сервисы недоступны)
-    записи нет. 501 — модель генерации не задана; 502 — Ollama/Qdrant/LLM
-    недоступны или LLM вернула некорректный ответ.
+    Возвращает (answer, SearchResult): чанки, вошедшие в контекст, в порядке
+    релевантности. Пустой поиск -> (NO_ANSWER, пустой SearchResult) без вызова
+    LLM. LLM-отказ (REFUSAL-паттерн из system-промпта «В документах нет
+    ответа») нормализуется к точной фразе ТЗ — оба маршрута (/ask и /api/ask)
+    дают одинаковый answer. Каждый отвечённый вопрос (включая отказы)
+    дописывается в журнал logs/queries.jsonl (_log_ask, ToDo-07); при 502
+    (LLM/сервисы недоступны) записи нет. 501 — модель генерации не задана;
+    502 — Ollama/Qdrant/LLM недоступны или LLM вернула некорректный ответ.
     """
     s = load_settings()
     llm_model = s.llm.model
@@ -272,22 +267,22 @@ def _ask_core(query: str, limit: int = 5) -> Tuple[str, List[Dict[str, Any]]]:
             "или env LLM_MODEL)",
         )
 
-    chunks = _search_chunks(query, limit)
-    if not chunks:
+    result = _retrieval_search(query, limit)
+    if not result.found:
         # Пустой результат поиска — не ошибка запроса: отказ-фраза ТЗ без
         # генерации (LLM не вызывается вовсе). Отказ тоже пишем в журнал.
         answer = NO_ANSWER
-        _log_ask(query, answer, [])
-        return answer, []
+        _log_ask(query, answer, result)
+        return answer, SearchResult(found=[], queries=result.queries)
     context = "\n\n---\n\n".join(
-        f"[{c['metadata'].get('path', '')} | {c['metadata'].get('header', '')}]\n{c['content']}"
-        for c in chunks
+        f"[{f.metadata.get('path', '')} | {f.metadata.get('header', '')}]\n{f.text}"
+        for f in result.found
     )
     answer = _generate_answer(s, context, query)
     if _REFUSAL_RE.match(answer):
         answer = NO_ANSWER
-    _log_ask(query, answer, chunks)
-    return answer, chunks
+    _log_ask(query, answer, result)
+    return answer, result
 
 
 @router.post("/ask", response_model=AskResponse)
@@ -299,32 +294,33 @@ def ask(body: AskRequest) -> AskResponse:
     ровно те чанки, которые вошли в контекст. Пайплайн общий с /ask —
     `_ask_core` (ToDo-06).
     """
-    answer, chunks = _ask_core(body.query, body.limit)
+    answer, result = _ask_core(body.query, body.limit)
     return AskResponse(
         answer=answer,
         sources=[
             AskSource(
-                path=str(c["metadata"].get("path", "")),
-                header=str(c["metadata"].get("header", "")),
-                score=c["score"],
+                path=f.file,
+                header=f.header,
+                score=f.score,
             )
-            for c in chunks
+            for f in result.found
         ],
     )
 
 
-def _format_plain_answer(answer: str, chunks: List[Dict[str, Any]]) -> str:
+def _format_plain_answer(answer: str, result: SearchResult) -> str:
     """Ответ в формате ТЗ: answer + блок «Источники» с rel-путями.
 
-    Пути — уникальные metadata.path чанков контекста в порядке релевантности
-    (indexer хранит в metadata.path относительные POSIX-пути от корня docs/).
-    При отказе («В документах нет ответа») блок источников не добавляется.
+    Пути — уникальные Found.file (metadata.path) чанков контекста в порядке
+    релевантности (indexer хранит в metadata.path относительные POSIX-пути
+    от корня docs/). При отказе («В документах нет ответа») блок источников
+    не добавляется.
     """
     if answer == NO_ANSWER:
         return NO_ANSWER
     paths: List[str] = []
-    for chunk in chunks:
-        path = str(chunk["metadata"].get("path", "")).strip()
+    for found in result.found:
+        path = found.file.strip()
         if path and path not in paths:
             paths.append(path)
     if not paths:
@@ -346,11 +342,11 @@ async def ask_plain(request: Request) -> Response:
     if not question.strip():
         return PlainTextResponse("Пустой вопрос", status_code=422)
     try:
-        answer, chunks = _ask_core(question)
+        answer, result = _ask_core(question)
     except HTTPException as exc:
         detail = exc.detail if isinstance(exc.detail, str) else "Ошибка обработки запроса"
         return PlainTextResponse(detail, status_code=exc.status_code)
     return PlainTextResponse(
-        _format_plain_answer(answer, chunks),
+        _format_plain_answer(answer, result),
         media_type="text/plain; charset=utf-8",
     )
