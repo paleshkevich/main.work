@@ -25,6 +25,10 @@ services:
     volumes:
       - ${MD_HOST_PATH:-./docs}:/data/docs:ro
       - ./logs:/app/logs
+      # Модель cross-encoder реранкера (ToDo-13/06, ADR-014): скачивается один
+      # раз на хост (huggingface_hub snapshot_download), монтируется read-only,
+      # как docs/ (ADR-008); при старте контейнера не скачивается.
+      - ./.models/bge-reranker:/app/models/reranker:ro
     environment:
       # Модель генерации (ADR-011): приоритет LLM_BASE_URL/LLM_MODEL > config.yaml.
       # Пустое значение -> backend берёт llm.base_url / llm.model из config.yaml.

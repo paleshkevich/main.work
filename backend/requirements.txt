@@ -3,3 +3,7 @@ uvicorn==0.34.0
 requests==2.32.3
 qdrant-client==1.12.1
 pyyaml==6.0.2
+onnxruntime==1.20.1
+huggingface_hub==0.27.1
+tokenizers==0.21.0
+sentencepiece==0.2.0

@@ -20,6 +20,10 @@ logs/
 # questions.jsonl — локальная копия вопросов ТЗ в корне (кладётся вручную
 # из eval/questions.jsonl, дефолт eval/run.py: ROOT/questions.jsonl)
 questions.jsonl
+# ONNX-модель cross-encoder реранкера (ToDo-13/06, ~545 МБ–8.31 ГБ) —
+# скачивается на хост, монтируется в backend как volume :ro (ADR-014)
+models/
+.models/
 # eval_results/ НЕ игнорируется — результаты замеров коммитятся по ТЗ
 
 # Python

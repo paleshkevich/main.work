@@ -30,6 +30,7 @@ Qdrant; каталог документов read-only (ADR-008).
 остаётся лишь трансляция ошибок сервисов в HTTP-коды (502 Ollama/Qdrant).
 """
 
+import asyncio
 import re
 import threading
 from typing import List, Tuple
@@ -259,6 +260,11 @@ def _ask_core(query: str, limit: int = 8) -> Tuple[str, SearchResult]:
     дописывается в журнал logs/queries.jsonl (_log_ask, ToDo-07); при 502
     (LLM/сервисы недоступны) записи нет. 501 — модель генерации не задана;
     502 — Ollama/Qdrant/LLM недоступны или LLM вернула некорректный ответ.
+
+    Блокирующие этапы (поиск с ONNX-инференсом реранкера ToDo-13/06,
+    генерация LLM) выполняются в рабочем потоке: маршруты зовут `_ask_core`
+    через `asyncio.to_thread`, чтобы `session.run()` реранкера не блокировал
+    event loop.
     """
     s = load_settings()
     llm_model = s.llm.model
@@ -288,15 +294,16 @@ def _ask_core(query: str, limit: int = 8) -> Tuple[str, SearchResult]:
 
 
 @router.post("/ask", response_model=AskResponse)
-def ask(body: AskRequest) -> AskResponse:
+async def ask(body: AskRequest) -> AskResponse:
     """JSON-версия для фронтенда (ADR-010): контракт AskResponse сохранён.
 
     Пустой поиск -> 200, answer = «В документах нет ответа», sources=[]
     (фронтенд пропускает блок «Источники»), LLM не вызывается. `sources` —
     ровно те чанки, которые вошли в контекст. Пайплайн общий с /ask —
-    `_ask_core` (ToDo-06).
+    `_ask_core` (ToDo-06); блокирующие поиск (ONNX-реранк) и генерация
+    выполняются в рабочем потоке (`asyncio.to_thread`), event loop свободен.
     """
-    answer, result = _ask_core(body.query, body.limit)
+    answer, result = await asyncio.to_thread(_ask_core, body.query, body.limit)
     return AskResponse(
         answer=answer,
         sources=[
@@ -344,7 +351,9 @@ async def ask_plain(request: Request) -> Response:
     if not question.strip():
         return PlainTextResponse("Пустой вопрос", status_code=422)
     try:
-        answer, result = _ask_core(question)
+        # Поиск с ONNX-инференсом реранкера (ToDo-13/06) и генерация LLM —
+        # блокирующие: в рабочем потоке, event loop не ждёт session.run().
+        answer, result = await asyncio.to_thread(_ask_core, question)
     except HTTPException as exc:
         detail = exc.detail if isinstance(exc.detail, str) else "Ошибка обработки запроса"
         return PlainTextResponse(detail, status_code=exc.status_code)

@@ -23,3 +23,11 @@ rewrite:
 crag:
   threshold: 0.75                                  # порог Cosine score top-1 (ниже — 2-й раунд), ToDo-13/07
   top_k: 20                                        # top_k 2-го раунда для коротких запросов (ToDo-13/07)
+rerank:
+  model_hf_repo: "onnx-community/bge-reranker-v2-m3-ONNX"  # репо HF (snapshot_download с allow_patterns, ToDo-13/06)
+  model_path: "/app/models/reranker/model_int8.onnx"  # ONNX внутри контейнера (volume :ro)
+  model_file: "model_int8.onnx"                    # int8 (~545 МБ, CPU); альтернативы: model.onnx (FP32), model_q4.onnx
+  tokenizer_path: "/app/models/reranker/tokenizer.json"  # XLM-Roberta BPE: словарь внутри tokenizer.json (spm-файла в репо нет)
+  top_n: 8                                         # K в промпт после реранка (согласовано с crag)
+  max_length: 1024                                 # truncation/padding (чанк ~600 токен + query, CPU)
+  top_k_retrieve: 50                               # кандидатов из dense перед реранком

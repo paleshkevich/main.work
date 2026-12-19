@@ -5,10 +5,12 @@ SearchResult` в отдельном модуле пакета; маршруты 
 при смене варианта поиска не правятся (ToDo-13: BM25, BGE-M3 dense+sparse,
 RRF-фьюжн `fusion`, реранкер `rerank`, query rewriting `rewrite`).
 
-Вариант rewrite (ToDo-13/03) активен в `search`: длинный запрос (порог
-`rewrite.threshold_chars` в config.yaml, дефолт 2000 символов) сжимается
-LLM-вызовом в краткий поисковый запрос — он уходит в dense-поиск и в журнал
-(`SearchResult.queries`), исходный текст остаётся вопросом для генерации.
+Активный вариант — rerank (ToDo-13/06): dense-поиск top-50 кандидатов
+(`rerank.top_k_retrieve`, bge-m3 1024d) -> cross-encoder `bge-reranker-v2-m3`
+(ONNX Runtime в backend) переупорядочивает пары `(query, chunk)` по парной
+релевантности -> top-K (`rerank.top_n`, дефолт 8) в промпт. В отличие от
+crag (ToDo-13/07) запрос не переписывается: `SearchResult.queries` — ровно
+`[query]`, журнал получает исходный вопрос.
 
 Контракт SearchResult (проверяется тестами backend/tests/retrieval):
 - `found` — список Found в порядке убывания итоговой релевантности (после
@@ -23,7 +25,7 @@ LLM-вызовом в краткий поисковый запрос — он у
 - ошибки эмбеддинга (`indexer.EmbeddingError`, `requests.RequestException`)
   идут как есть -> 502 «Ollama недоступен»;
 - ошибки этапа поиска в векторном хранилище оборачиваются в `RetrievalError`
-  -> 502 «Qdrant недоступен»;
+  -> 502 «Qdrant недоступен» (включая ошибки загрузки/инференса реранкера);
 - непредвиденные исключения не глотаются -> глобальный обработчик отдаёт 500.
 """
 
@@ -59,27 +61,28 @@ class RetrievalError(Exception):
 
 
 def search(query: str, limit: int = 5) -> SearchResult:
-    """Единая точка поиска: делегирует активной реализации (сейчас dense).
+    """Единая точка поиска: dense top-50 -> cross-encoder реранк -> top-K.
 
-    Вариант rewrite (ToDo-13/03): длинный запрос (больше `rewrite.threshold_chars`
-    в config.yaml, дефолт 2000 символов) сжимается LLM-вызовом `extract_query`
-    в краткий поисковый запрос — в dense уходит он (`queries[0]`), исходный
-    текст остаётся в вопросе для генерации ответа (routes.py); журнал
-    queries.jsonl получает фактически ушедший в поиск запрос. Короткие запросы
-    идут без rewriting: `queries = [query]`. Ошибки извлечения пробрасываются
-    как есть (RequestException -> 502 Ollama в routes.py).
+    Вариант rerank (ToDo-13/06): dense-поиск (`dense.search`) извлекает
+    `rerank.top_k_retrieve` (дефолт 50) кандидатов, затем cross-encoder
+    (`rerank.rerank`) переупорядочивает их по парной релевантности
+    `(query, chunk)` и усекает до `limit` (дефолт маршрутов 8 согласован
+    с `rerank.top_n`). Запрос не переписывается: `queries = [query]`,
+    журнал queries.jsonl получает исходный вопрос. `found` — итоговый
+    порядок после реранка, `score` — скор реранкера. Ошибки эмбеддинга
+    пробрасываются как есть (502 Ollama в routes.py), ошибки поиска и
+    реранкера -> RetrievalError (502 Qdrant в routes.py).
 
-    Варианты поиска (гибрид+RRF, реранк — ToDo-13) подменяются здесь, без
-    правок маршрутов и журнала. Ленивый импорт dense: пакет можно расширять,
-    не трогая вызывающие модули.
+    `search` остаётся синхронной (контракт SearchResult, тесты без async):
+    блокирующий ONNX-инференс выносится из event loop обёрткой
+    `asyncio.to_thread` в routes.py. Ленивый импорт dense/rerank: пакет
+    можно расширять, не трогая вызывающие модули.
     """
     from .dense import search as _dense_search
-    from .rewrite import extract_query, threshold_chars
+    from .rerank import rerank, top_k_retrieve
 
-    search_query = query
-    if len(query) > threshold_chars():
-        search_query = extract_query(query)
-    return _dense_search(search_query, limit)
+    candidates = _dense_search(query, limit=top_k_retrieve())
+    return rerank(query, candidates.found, top_n=limit)
 
 
 __all__ = ["Found", "RetrievalError", "SearchResult", "search"]

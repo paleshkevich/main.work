@@ -53,6 +53,10 @@
   - Причина: ТЗ требует, чтобы `docker compose up` индексировал `docs/`: FastAPI lifespan вызывает `indexer.index_directory` до приёма запросов; ошибки индексации не валят приложение (degraded + лог); `POST /api/index` остаётся; инкрементальность сохраняется.
   - Ссылка: `.ai/adr/ADR-013-автозапуск-индексации.md`
 
+- **Локальный cross-encoder реранкер через ONNX Runtime** (ADR-014)
+  - Причина: Ollama не имеет pair-score endpoint (`/api/embed` — bi-encoder), а cross-encoder требует пару `(query, document)` → скалярный скор; выбран ONNX Runtime в backend (CPU, ~50 МБ зависимостей, без torch) с моделью `bge-reranker-v2-m3` (int8 `model_int8.onnx`, ~545 МБ). Модель скачивается один раз на хост (`huggingface_hub.snapshot_download` с `allow_patterns`) и монтируется read-only volume `./.models/bge-reranker:/app/models/reranker:ro` (как docs/, ADR-008), `models/`/`.models/` в `.gitignore`; все параметры — в `backend/config.yaml` (секция `rerank`, ADR-011). Пайплайн: dense top-50 → реранк пар `(query, chunk)` → top-8 в промпт, запрос не переписывается (`queries=[query]`); блокирующий инференс вынесен из event loop через `asyncio.to_thread` в routes.py.
+  - Ссылка: `.ai/adr/ADR-014-локальный-cross-encoder-reranker-onnx.md`
+
 ### 2. Технические решения
 - **Локальный запуск Ollama**
   - Причина: Исключение зависимости от облачных сервисов и обеспечение низкой задержки.
