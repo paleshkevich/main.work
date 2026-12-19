@@ -20,3 +20,6 @@ logs:
   path: /app/logs/queries.jsonl                    # журнал запросов (ТЗ: logs/queries.jsonl), ToDo-07
 rewrite:
   threshold_chars: 2000                            # порог query rewriting, ToDo-13/03; длиннее — LLM извлекает запрос
+crag:
+  threshold: 0.75                                  # порог Cosine score top-1 (ниже — 2-й раунд), ToDo-13/07
+  top_k: 20                                        # top_k 2-го раунда для коротких запросов (ToDo-13/07)
