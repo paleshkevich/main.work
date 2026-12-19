@@ -13,3 +13,16 @@
 - *Chroma:* Простота, но менее оптимизирован для локальных вычислений по сравнению с Qdrant.
 
 > **Примечание (2026-12-17):** при переходе на Named Vectors (например, эмбеддинги BGE-M3 в экспериментах по ТЗ) вектор хранится в Qdrant отдельно как named vector точки, а payload остаётся в прежней схеме: `content` + `metadata`. Поле `embedding` в payload при этом не дублируется — вектором управляет Qdrant напрямую.
+
+> **Примечание (2026-12-19, ToDo-13/05 — гибрид dense+BM25):** от Named Sparse
+> Vectors (BGE-M3 sparse) отказались: Ollama отдаёт через `/api/embed` только
+> dense-вектор, а CPU-инференс FlagEmbedding не вписался в бюджет индексации
+> (см. ToDo-13/04). Гибрид реализован иначе: схема векторов коллекции остаётся
+> **плоской** (`VectorParams(size=1024, distance=Cosine)`, без named vectors,
+> `using` в запросах не передаётся), sparse-плечо заменено **BM25 через payload
+> TEXT-индекс на поле `content`** (`create_payload_index(field_name="content",
+> field_schema=PayloadSchemaType.TEXT)`, создаётся идемпотентно при старте
+> backend). Запрос — два `Prefetch` (dense-вектор + `MatchText` по `content`)
+> со слиянием серверным RRF (`query=FusionQuery(fusion=Fusion.RRF)`, k=60 —
+> дефолт Qdrant; параметр `k` клиентом 1.12.1 не передаётся). Payload-схема
+> `content` + `metadata` не меняется; индекс — на payload-поле, не на вектор.

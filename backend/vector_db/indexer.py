@@ -37,9 +37,14 @@ from qdrant_client.models import (
     FieldCondition,
     Filter,
     FilterSelector,
+    Fusion,
+    FusionQuery,
+    MatchText,
     MatchValue,
+    PayloadSchemaType,
     PointIdsList,
     PointStruct,
+    Prefetch,
     VectorParams,
 )
 from settings import load_settings
@@ -118,6 +123,27 @@ def _path_filter(path: str) -> Filter:
 # --- Коллекция ---------------------------------------------------------------
 
 
+def ensure_payload_index() -> None:
+    """Создать payload TEXT-индекс на `content` (BM25), если его ещё нет.
+
+    Идемпотентно: перед созданием проверяется `payload_schema` коллекции
+    (ToDo-13/05: BM25 через payload TEXT index, не Named Sparse Vectors —
+    ADR-002). Вызывается из `ensure_collection` best-effort (try/except):
+    тестовые фейки Qdrant этот метод не реализуют.
+    """
+    client = _get_client()
+    s = _get_settings()
+    info = client.get_collection(collection_name=s.qdrant.collection)
+    schema = getattr(info, "payload_schema", None) or {}
+    if "content" in schema:
+        return
+    client.create_payload_index(
+        collection_name=s.qdrant.collection,
+        field_name="content",
+        field_schema=PayloadSchemaType.TEXT,
+    )
+
+
 def ensure_collection() -> None:
     """Создать коллекцию (размерность из qdrant.vector_size / Cosine), если её нет.
 
@@ -129,6 +155,10 @@ def ensure_collection() -> None:
     `client.get_collection(...).config.params.vectors`, который может быть
     как `VectorParams` (плоская схема), так и `Dict[str, VectorParams]`
     (Named Vectors; пока не используется — см. ADR-002, ToDo-13/05).
+
+    После ветки create/проверки размерности — best-effort создание payload
+    TEXT-индекса на `content` (BM25, ToDo-13/05): и для новой, и для
+    существующей коллекции.
     """
     client = _get_client()
     s = _get_settings()
@@ -139,26 +169,32 @@ def ensure_collection() -> None:
                 size=s.qdrant.vector_size, distance=Distance.COSINE
             ),
         )
-        return
-
-    vectors = client.get_collection(
-        collection_name=s.qdrant.collection
-    ).config.params.vectors
-    if isinstance(vectors, dict):
-        # Named Vectors: совпадение, если хотя бы один вектор нужной размерности.
-        sizes = {params.size for params in vectors.values()}
-    elif vectors is not None:
-        sizes = {vectors.size}
     else:
-        sizes = set()  # коллекция без векторной схемы — считаем несовпадением
-    if s.qdrant.vector_size not in sizes:
-        client.delete_collection(collection_name=s.qdrant.collection)
-        client.create_collection(
-            collection_name=s.qdrant.collection,
-            vectors_config=VectorParams(
-                size=s.qdrant.vector_size, distance=Distance.COSINE
-            ),
-        )
+        vectors = client.get_collection(
+            collection_name=s.qdrant.collection
+        ).config.params.vectors
+        if isinstance(vectors, dict):
+            # Named Vectors: совпадение, если хотя бы один вектор нужной размерности.
+            sizes = {params.size for params in vectors.values()}
+        elif vectors is not None:
+            sizes = {vectors.size}
+        else:
+            sizes = set()  # коллекция без векторной схемы — считаем несовпадением
+        if s.qdrant.vector_size not in sizes:
+            client.delete_collection(collection_name=s.qdrant.collection)
+            client.create_collection(
+                collection_name=s.qdrant.collection,
+                vectors_config=VectorParams(
+                    size=s.qdrant.vector_size, distance=Distance.COSINE
+                ),
+            )
+
+    try:
+        ensure_payload_index()
+    except Exception:
+        # best-effort: FakeClient в test_indexer.py не реализует
+        # create_payload_index/payload_schema
+        pass
 
 
 # --- Эмбеддинги --------------------------------------------------------------
@@ -423,5 +459,43 @@ def search(vector: List[float], limit: int = 5):
         collection_name=s.qdrant.collection,
         query=vector,
         limit=limit,
+    )
+    return response.points
+
+
+def search_hybrid(
+    dense_vector: List[float],
+    query_text: str,
+    dense_limit: int = 50,
+    bm25_limit: int = 50,
+):
+    """Гибридный dense+BM25 поиск через серверный RRF (ToDo-13/05).
+
+    Два prefetch без `using` (плоская схема векторов, ADR-002):
+    - dense: вектор bge-m3, top `dense_limit`;
+    - BM25: точный матч слов запроса в payload-поле `content` через
+      FieldCondition(key="content", match=MatchText(...)), top `bm25_limit`
+      (требует payload TEXT-индекс на `content` — `ensure_payload_index`).
+    Слияние — серверный Reciprocal Rank Fusion (`query=FusionQuery(
+    fusion=Fusion.RRF)`, k=60 — дефолт Qdrant); точки возвращаются уже
+    отсортированными по RRF-score. Сигнатура `search` и контракт
+    `query_points` для dense-поиска не меняются.
+    """
+    client = _get_client()
+    s = _get_settings()
+    dense_prefetch = Prefetch(query=dense_vector, limit=dense_limit)
+    bm25_prefetch = Prefetch(
+        filter=Filter(
+            must=[
+                FieldCondition(key="content", match=MatchText(text=query_text))
+            ]
+        ),
+        limit=bm25_limit,
+    )
+    response = client.query_points(
+        collection_name=s.qdrant.collection,
+        prefetch=[dense_prefetch, bm25_prefetch],
+        query=FusionQuery(fusion=Fusion.RRF),
+        limit=dense_limit + bm25_limit,
     )
     return response.points

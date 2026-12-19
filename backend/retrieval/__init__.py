@@ -63,23 +63,23 @@ def search(query: str, limit: int = 5) -> SearchResult:
 
     Вариант rewrite (ToDo-13/03): длинный запрос (больше `rewrite.threshold_chars`
     в config.yaml, дефолт 2000 символов) сжимается LLM-вызовом `extract_query`
-    в краткий поисковый запрос — в dense уходит он (`queries[0]`), исходный
+    в краткий поисковый запрос — в поиск уходит он (`queries[0]`), исходный
     текст остаётся в вопросе для генерации ответа (routes.py); журнал
     queries.jsonl получает фактически ушедший в поиск запрос. Короткие запросы
     идут без rewriting: `queries = [query]`. Ошибки извлечения пробрасываются
     как есть (RequestException -> 502 Ollama в routes.py).
 
-    Варианты поиска (гибрид+RRF, реранк — ToDo-13) подменяются здесь, без
-    правок маршрутов и журнала. Ленивый импорт dense: пакет можно расширять,
-    не трогая вызывающие модули.
+    Вариант hybrid (ToDo-13/05): dense (BGE-M3) + BM25 (Qdrant TEXT index)
+    со слиянием RRF — активная реализация поиска. Ленивый импорт fusion:
+    пакет можно расширять, не трогая вызывающие модули.
     """
-    from .dense import search as _dense_search
+    from .fusion import fuse
     from .rewrite import extract_query, threshold_chars
 
     search_query = query
     if len(query) > threshold_chars():
         search_query = extract_query(query)
-    return _dense_search(search_query, limit)
+    return fuse(search_query, limit)
 
 
 __all__ = ["Found", "RetrievalError", "SearchResult", "search"]

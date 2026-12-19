@@ -23,3 +23,7 @@ rewrite:
 crag:
   threshold: 0.75                                  # порог Cosine score top-1 (ниже — 2-й раунд), ToDo-13/07
   top_k: 20                                        # top_k 2-го раунда для коротких запросов (ToDo-13/07)
+hybrid:
+  dense_limit: 50                                  # кандидатов из dense (bge-m3 1024d), ToDo-13/05
+  bm25_limit: 50                                   # кандидатов из BM25 (Qdrant TEXT index по content)
+  top_n: 8                                         # K в промпт после fusion (RRF k=60 — серверный дефолт Qdrant)
