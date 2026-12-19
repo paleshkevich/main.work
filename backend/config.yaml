@@ -8,12 +8,12 @@ llm:
   max_tokens: 2048                                 # задел под ToDo-05 (используется там)
 ollama:
   host: host.docker.internal:11434                 # Ollama на хост-машине, вне Docker (ADR-003)
-  model: nomic-v1.5-f16:latest                     # эмбеддинги, 768; не менять
+  model: bge-m3:latest                             # эмбеддинги, 1024; dense-only (ToDo-13/09)
 qdrant:
   host: qdrant:6333                                # host:port внутри сети compose; загрузчик отрезает порт от host
   port: 6333
   collection: docs
-  vector_size: 768                                 # размерность вектора эмбеддингов
+  vector_size: 1024                                # размерность вектора эмбеддингов (bge-m3)
 docs:
   path: /data/docs                                 # точка монтирования read-only (ADR-008)
 logs:

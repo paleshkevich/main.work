@@ -119,10 +119,40 @@ def _path_filter(path: str) -> Filter:
 
 
 def ensure_collection() -> None:
-    """Создать коллекцию (размерность из qdrant.vector_size / Cosine), если её нет."""
+    """Создать коллекцию (размерность из qdrant.vector_size / Cosine), если её нет.
+
+    Если коллекция существует, но фактическая размерность векторов в Qdrant
+    не совпадает с `qdrant.vector_size` (например, смена модели эмбеддингов,
+    ToDo-13/09: 768 -> 1024), коллекция пересоздаётся: drop/create. После
+    drop инкрементальный цикл `index_directory` (ADR-013) сам перезаливает
+    корпус — отдельный шаг миграции не нужен. Сравнение — через
+    `client.get_collection(...).config.params.vectors`, который может быть
+    как `VectorParams` (плоская схема), так и `Dict[str, VectorParams]`
+    (Named Vectors; пока не используется — см. ADR-002, ToDo-13/05).
+    """
     client = _get_client()
     s = _get_settings()
     if not client.collection_exists(collection_name=s.qdrant.collection):
+        client.create_collection(
+            collection_name=s.qdrant.collection,
+            vectors_config=VectorParams(
+                size=s.qdrant.vector_size, distance=Distance.COSINE
+            ),
+        )
+        return
+
+    vectors = client.get_collection(
+        collection_name=s.qdrant.collection
+    ).config.params.vectors
+    if isinstance(vectors, dict):
+        # Named Vectors: совпадение, если хотя бы один вектор нужной размерности.
+        sizes = {params.size for params in vectors.values()}
+    elif vectors is not None:
+        sizes = {vectors.size}
+    else:
+        sizes = set()  # коллекция без векторной схемы — считаем несовпадением
+    if s.qdrant.vector_size not in sizes:
+        client.delete_collection(collection_name=s.qdrant.collection)
         client.create_collection(
             collection_name=s.qdrant.collection,
             vectors_config=VectorParams(
