@@ -15,8 +15,10 @@
 - **Ollama на хост-машине** (вне Docker, ADR-003): контейнеры обращаются к ней
   по `host.docker.internal:11434`. Ориентир по железу: GPU с 12 ГБ VRAM —
   комфортная скорость генерации; 8 ГБ — работает, но медленнее.
-- **Python 3.10+** на хосте — только для тестов и eval; само приложение живёт
-  в Docker.
+- **Python 3.10+** на хосте — только для тестов, eval и скачивания модели
+  реранкера (`huggingface_hub`); само приложение живёт в Docker.
+- **Опционально, для варианта rerank**: `huggingface_hub` (`pip install
+  huggingface_hub`) и ~600 МБ на диске под модель `bge-m3-reranker` (int8).
 
 ## Подготовка данных (до запуска)
 
@@ -37,7 +39,7 @@
 
 ```bash
 ollama pull qwen3:8b                # модель генерации (дефолт LLM_MODEL)
-ollama pull nomic-v1.5-f16:latest   # модель эмбеддингов (backend/config.yaml, 768; до перехода на BGE-M3)
+ollama pull bge-m3:latest            # модель эмбеддингов (backend/config.yaml, 1024d)
 
 # контекст 16k по ТЗ — задать до старта Ollama:
 OLLAMA_CONTEXT_LENGTH=16384 ollama serve
@@ -48,10 +50,39 @@ OLLAMA_CONTEXT_LENGTH=16384 ollama serve
 - **Linux:** запустить Ollama с `OLLAMA_HOST=0.0.0.0`, чтобы контейнеры её
   видели (`extra_hosts: ["host.docker.internal:host-gateway"]` уже добавлен в
   docker-compose.yml).
+- **Смена модели эмбеддингов** — в `backend/config.yaml` (`ollama.model`,
+  `qdrant.vector_size`); при смене `vector_size` `ensure_collection` делает
+  drop/create коллекции, стартовая автоиндексация (ADR-013) пересобираёт
+  корпус. Предыдущий вариант — `nomic-v1.5-f16:latest` (768d).
+
+## Модель реранкера (cross-encoder, опционально)
+
+Вариант поиска `rerank` (ToDo-13/06) использует cross-encoder
+`bge-reranker-v2-m3` через ONNX Runtime в контейнере backend (настоящий
+cross-encoder: пара `(query, chunk)` → скалярный скор; Ollama не имеет
+pair-score endpoint). Модель скачивается **один раз на хост** и
+монтируется как volume `./models/bge-reranker:/app/models/reranker:ro`
+(как `docs/`, ADR-008); в git не коммитится (`models/` в `.gitignore`).
+
+```bash
+# скачать только нужный файл квантования (int8, 571 МБ) + tokenizer,
+# не весь репозиторий (8.31 ГБ всех квантований):
+python -c "from huggingface_hub import snapshot_download; snapshot_download('onnx-community/bge-reranker-v2-m3-ONNX', local_dir='./models/bge-reranker', allow_patterns=['onnx/model_quantized.onnx', 'tokenizer.json', 'sentencepiece.bpe.model', 'tokenizer_config.json', 'special_tokens_map.json'])"
+```
+
+Варианты квантования (в `backend/config.yaml` → `rerank.model_file`):
+`model_quantized.onnx` (int8, 571 МБ, по умолчанию, CPU-оптимум),
+`model_int8.onnx` (571 МБ), `model_q4.onnx` (1.25 ГБ), `model_fp16.onnx`
+(1.14 ГБ), `model.onnx` (FP32, ~2.3 ГБ с `model.onnx_data`).
+Tokenizer общий для всех — XLM-Roberta.
 
 ## Запуск
 
 ```bash
+# Если включён вариант rerank (ToDo-13/06) — сначала скачать модель реранкера
+# (см. «Модель реранкера» выше) в ./models/bge-reranker/. Иначе backend
+# упадёт при стартовой загрузке InferenceSession (RetrievalError → 502).
+
 docker-compose up -d --build
 docker-compose logs --tail=50 backend   # дождаться индексации (до 10 минут при первом старте)
 ```
@@ -135,10 +166,11 @@ CI (GitHub Actions, `.github/workflows/ci.yml`) на каждый push/PR зап
 
 ## Соблюдение ADR
 
-Система следует ADR-001…ADR-013 (`.ai/adr/`, сводка в `DECISIONS.md`): локальная
+Система следует ADR-001…ADR-014 (`.ai/adr/`, сводка в `DECISIONS.md`): локальная
 работа без облачных сервисов (ADR-001), Qdrant как единственное векторное
 хранилище (ADR-002), Ollama на хосте через `host.docker.internal` (ADR-003),
 nginx: `/` → frontend, `/api` → backend (ADR-004), поток данных через backend
 (ADR-005), документы read-only (ADR-008), env-граница `LLM_BASE_URL`/`LLM_MODEL`
 (ADR-011), контракт `POST /ask` и журнал (ADR-012), автозапуск индексации
-(ADR-013), фронтенд только через `/api` (ADR-010).
+(ADR-013), фронтенд только через `/api` (ADR-010), cross-encoder реранкер через
+ONNX Runtime с volume mount модели (ADR-014).
