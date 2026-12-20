@@ -140,35 +140,46 @@ def expand_query(query: str) -> str:
 
 
 def search(query: str, limit: int = 8) -> SearchResult:
-    """Двухраундовый поиск по порогу уверенности top-1 (ToDo-13/07).
+    """Двухраундовый поиск по порогу уверенности top-1 (ToDo-13/07, ToDo-17/02).
 
-    Первый раунд — dense-поиск исходного запроса с `limit`. Если выдача
-    пустая или score top-1 >= порога (`crag.threshold`) — возвращаем первый
-    раунд (queries = [query]); score top-1 < 0 — защита от некорректного
-    скоринга, второй раунд не запускается. Иначе второй раунд:
-    - длинный запрос (len > rewrite.threshold_chars): dense по расширенному
+    Первый раунд — `fusion.fuse` (dense + BM25 + server-side RRF Qdrant,
+    ToDo-17/01) исходного запроса с `limit`. Если выдача пустая или
+    RRF-score top-1 >= порога (`crag.hybrid_threshold`, RRF-шкала) —
+    возвращаем первый раунд (queries = [query]); score top-1 < 0 — защита
+    от некорректного скоринга (RRF > 0, но на случай сбоя Qdrant), второй
+    раунд не запускается. Дефолт `hybrid_threshold = 0.0` -> 2-й раунд
+    выключен (score >= 0 всегда) до калибровки через eval (ToDo-17/04):
+    crag = чистый hybrid. Иначе второй раунд:
+    - длинный запрос (len > rewrite.threshold_chars): fuse по расширенному
       LLM запросу с `crag.top_k`, queries = [query, expanded];
-    - короткий: dense по тому же запросу с `crag.top_k`, queries = [query]
+    - короткий: fuse по тому же запросу с `crag.top_k`, queries = [query]
       (запрос не менялся — в журнал уходит один).
     Пустой второй раунд -> первый (не ухудшать, queries = [query]).
+
+    `crag.threshold` (Cosine, 0.75) — порог для round1=dense; при
+    round1=fusion score — RRF (~1/(60+rank)), к нему неприменим.
     """
-    from .dense import search as _dense_search
+    from .fusion import fuse
     from .rewrite import threshold_chars
 
-    first = _dense_search(query, limit=limit)
+    first = fuse(query, limit=limit)
+    # Триггер 2-го раунда: low-confidence top-1 по RRF-шкале.
+    # score < 0 — защита от некорректного скоринга (RRF > 0, но
+    # на случай сбоя Qdrant); hybrid_threshold = 0.0 → 2-й раунд
+    # выключен (score >= 0 всегда) до калибровки (ToDo-17/04).
     if (
         not first.found
         or first.found[0].score < 0
-        or first.found[0].score >= crag_threshold()
+        or first.found[0].score >= crag_hybrid_threshold()
     ):
         return first
     if len(query) > threshold_chars():
         expanded = expand_query(query)
-        second = _dense_search(expanded, limit=crag_top_k())
+        second = fuse(expanded, limit=crag_top_k())
         if not second.found:
             return first
         return SearchResult(found=second.found, queries=[query, expanded])
-    second = _dense_search(query, limit=crag_top_k())
+    second = fuse(query, limit=crag_top_k())
     if not second.found:
         return first
     return SearchResult(found=second.found, queries=[query])
