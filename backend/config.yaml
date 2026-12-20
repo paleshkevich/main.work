@@ -22,7 +22,7 @@ rewrite:
   threshold_chars: 2000                            # порог query rewriting, ToDo-13/03; длиннее — LLM извлекает запрос
 crag:
   threshold: 0.75                                  # порог Cosine score top-1 (round1=dense), ToDo-13/07
-  hybrid_threshold: 0.45                            # порог RRF score top-1 (round1=fusion), ToDo-17/01; калибровка ToDo-17/04: p25 top-1 = 0.5 (25/26 вопросов прогонов hybrid; шкала Qdrant RRF 1/(2+rank): 0.5 = rank1 одного источника, 0.8333 = rank1+rank2); 0.45 ниже p25 — 2-й раунд только на явных промахах (top-1 < 0.45, напр. 0.333)
+  hybrid_threshold: 0.25                            # порог RRF score top-1 (round1=fusion), ToDo-17/01; решение владельца ToDo-17/04 после замера порога 0.45 (crag-hybrid 85/74 — деградация correct); 0.25 ниже p25=0.5 (шкала Qdrant RRF 1/(2+rank)), срабатывание 2-го раунда только при top-1 < 0.25 (напр. 0.2 = rank1 двух источников без пересечения)
   top_k: 20                                        # top_k 2-го раунда (короткие запросы), ToDo-13/07
 hybrid:
   dense_limit: 50                                  # кандидатов из dense (bge-m3 1024d), ToDo-13/05
