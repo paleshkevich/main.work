@@ -268,6 +268,40 @@ def test_crag_defaults_when_config_missing(monkeypatch):
     assert crag_module.crag_top_k() == crag_module.DEFAULT_CRAG_TOP_K
 
 
+# --- Параметр crag.hybrid_threshold (ToDo-17/01) ---------------------------------
+
+
+def test_hybrid_threshold_read_from_config(monkeypatch, tmp_path):
+    """Секция crag.hybrid_threshold читается (RRF-шкала, ToDo-17/01)."""
+    config = tmp_path / "config.yaml"
+    config.write_text("crag:\n  hybrid_threshold: 0.1\n", encoding="utf-8")
+    monkeypatch.setattr(settings_module, "CONFIG_PATH", str(config))
+
+    assert crag_module.crag_hybrid_threshold() == 0.1
+
+
+def test_hybrid_threshold_missing_section_defaults_to_zero(monkeypatch, tmp_path):
+    """Секция crag.hybrid_threshold отсутствует -> 0.0 (2-й раунд выключен)."""
+    config = tmp_path / "config.yaml"
+    config.write_text("crag:\n  threshold: 0.75\n", encoding="utf-8")
+    monkeypatch.setattr(settings_module, "CONFIG_PATH", str(config))
+
+    assert crag_module.crag_hybrid_threshold() == 0.0
+
+
+@pytest.mark.parametrize("bad", ["abc", -1, "None"])
+def test_hybrid_threshold_invalid_values_fall_to_zero(monkeypatch, tmp_path, bad):
+    """Некорректные значения (строка / -1 / None) -> 0.0, не падать."""
+    config = tmp_path / "config.yaml"
+    config.write_text(f"crag:\n  hybrid_threshold: {bad}\n", encoding="utf-8")
+    monkeypatch.setattr(settings_module, "CONFIG_PATH", str(config))
+
+    assert crag_module.crag_hybrid_threshold() == (
+        crag_module.DEFAULT_CRAG_HYBRID_THRESHOLD
+    )
+    assert crag_module.crag_hybrid_threshold() == 0.0
+
+
 # --- Единая точка: retrieval.search делегирует crag.search (дефолт ADR-015) -----
 
 

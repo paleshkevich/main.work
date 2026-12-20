@@ -15,6 +15,13 @@
 top-1 = 0.7979, медиана 0.8161; порог 0.75 ниже p10 (0.5654) -> второй раунд
 срабатывает только на явных промахах.
 
+Порог 2-го раунда зависит от шкалы round1 (ToDo-17/01): при round1=fusion
+score — это RRF (~1/(60+rank), порядок 0.016), к которому `crag.threshold`
+(0.75, Cosine) неприменим. Для fusion используется отдельный порог
+`crag.hybrid_threshold` (RRF-шкала); дефолт 0.0 — 2-й раунд выключен, пока
+порог не откалиброван через eval (ToDo-17/04). `crag.threshold` остаётся
+порогом Cosine для round1=dense.
+
 Ошибки пробрасываются как есть — HTTP-коды ставит routes.py:
 - requests.RequestException (сеть/HTTP к LLM expansion) -> 502 «Ollama
   недоступен»; ValueError при пустом content -> 500 (как extract_query);
@@ -31,6 +38,9 @@ from .rewrite import _IM_TOKEN_RE, _THINK_RE
 # (crag — оптимизация, падать из-за неё нельзя, как и rewrite).
 DEFAULT_CRAG_THRESHOLD = 0.75
 DEFAULT_CRAG_TOP_K = 20
+# Порог 2-го раунда на RRF-шкале (round1=fusion); 0.0 — 2-й раунд выключен
+# до калибровки через eval (ToDo-17/04).
+DEFAULT_CRAG_HYBRID_THRESHOLD = 0.0
 
 # Промпт расширения: синонимы и ключевые термины, без ответа и без пояснений.
 # Не путать с EXTRACT_PROMPT из rewrite.py: тот сжимает длинное письмо,
@@ -62,6 +72,24 @@ def crag_threshold() -> float:
         return value if value and value > 0 else DEFAULT_CRAG_THRESHOLD
     except Exception:
         return DEFAULT_CRAG_THRESHOLD
+
+
+def crag_hybrid_threshold() -> float:
+    """Порог уверенности top-1 на RRF-шкале: config.yaml `crag.hybrid_threshold`.
+
+    Применим при round1=fusion (score — RRF ~1/(60+rank), порядок 0.016),
+    отдельный от `crag.threshold` (Cosine, round1=dense). По образцу
+    crag_threshold(): секция Settings для crag не заводилась. Конфиг
+    недоступен/секция отсутствует или значение некорректно (не float / <= 0)
+    -> DEFAULT_CRAG_HYBRID_THRESHOLD (0.0 — 2-й раунд выключен до калибровки,
+    ToDo-17/04): crag — оптимизация, падать из-за неё нельзя.
+    """
+    try:
+        node = load_config().get("crag")
+        value = float(node.get("hybrid_threshold")) if isinstance(node, dict) else None
+        return value if value and value > 0 else DEFAULT_CRAG_HYBRID_THRESHOLD
+    except Exception:
+        return DEFAULT_CRAG_HYBRID_THRESHOLD
 
 
 def crag_top_k() -> int:

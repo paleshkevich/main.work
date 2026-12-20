@@ -21,8 +21,9 @@ logs:
 rewrite:
   threshold_chars: 2000                            # порог query rewriting, ToDo-13/03; длиннее — LLM извлекает запрос
 crag:
-  threshold: 0.75                                  # порог Cosine score top-1 (ниже — 2-й раунд), ToDo-13/07
-  top_k: 20                                        # top_k 2-го раунда для коротких запросов (ToDo-13/07)
+  threshold: 0.75                                  # порог Cosine score top-1 (round1=dense), ToDo-13/07
+  hybrid_threshold: 0.0                             # порог RRF score top-1 (round1=fusion), ToDo-17/01; калибруется через eval; 0.0 — 2-й раунд выключен
+  top_k: 20                                        # top_k 2-го раунда (короткие запросы), ToDo-13/07
 hybrid:
   dense_limit: 50                                  # кандидатов из dense (bge-m3 1024d), ToDo-13/05
   bm25_limit: 50                                   # кандидатов из BM25 (Qdrant TEXT index по content)
