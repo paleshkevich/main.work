@@ -16,7 +16,10 @@ report.md
 test/
 # backend/tests/ вернулись в git (ToDo-15): тесты — часть кодовой базы
 todo/
-logs/
+logs/*
+# .gitkeep держит каталог logs/ в чистом клоне: volume ./logs в docker-compose
+# требует существующего каталога (Docker Desktop не создаёт его сам)
+!logs/.gitkeep
 # questions.jsonl — локальная копия вопросов ТЗ в корне (кладётся вручную
 # из eval/questions.jsonl, дефолт eval/run.py: ROOT/questions.jsonl)
 questions.jsonl
