@@ -37,6 +37,17 @@ def reset_settings_cache_fixture():
     settings.reset_settings_cache()
 
 
+@pytest.fixture(autouse=True)
+def clear_search_mode_env_fixture(monkeypatch):
+    """Изоляция от внешнего SEARCH_MODE (ADR-015): тесты задают режим явно.
+
+    Запускается до тела теста: monkeypatch.setenv SEARCH_MODE внутри теста
+    срабатывает после этого fixture и не затирается.
+    """
+    monkeypatch.delenv(settings.SEARCH_MODE_ENV, raising=False)
+    yield
+
+
 @pytest.fixture()
 def config_path(tmp_path, monkeypatch):
     path = os.path.join(str(tmp_path), "config.yaml")
@@ -323,3 +334,69 @@ def test_build_settings_called_once_per_directory_index(config_path, monkeypatch
         s = settings.load_settings()
     assert len(calls) == 1
     assert s.ollama.model == "embed-test-model"
+
+
+# --- SEARCH_MODE (ADR-015, ToDo-15) ---------------------------------------------
+
+
+def test_search_mode_default_crag():
+    """SEARCH_MODE не задан -> дефолт `crag` (DEFAULT_SEARCH_MODE)."""
+    assert settings.search_mode() == "crag"
+
+
+def test_search_mode_empty_env_is_crag(monkeypatch):
+    """Пустое/из пробелов env SEARCH_MODE -> дефолт `crag`."""
+    for raw in ("", "   "):
+        monkeypatch.setenv(settings.SEARCH_MODE_ENV, raw)
+        assert settings.search_mode() == "crag"
+
+
+def test_search_mode_dense_and_hybrid(monkeypatch):
+    """Валидные режимы dense/hybrid читаются из env как есть."""
+    for mode in ("dense", "hybrid"):
+        monkeypatch.setenv(settings.SEARCH_MODE_ENV, mode)
+        assert settings.search_mode() == mode
+
+
+def test_search_mode_normalized(monkeypatch):
+    """Нормализация strip().lower(): `  HYBRID  ` -> `hybrid`."""
+    monkeypatch.setenv(settings.SEARCH_MODE_ENV, "  HYBRID  ")
+    assert settings.search_mode() == "hybrid"
+
+
+def test_search_mode_invalid_raises_config_error(monkeypatch):
+    """Значение вне SEARCH_MODES -> ConfigError с допустимыми значениями."""
+    monkeypatch.setenv(settings.SEARCH_MODE_ENV, "rerank")
+    with pytest.raises(settings.ConfigError) as exc:
+        settings.search_mode()
+    message = str(exc.value)
+    assert settings.SEARCH_MODE_ENV in message
+    for mode in settings.SEARCH_MODES:
+        assert mode in message
+
+
+def test_load_settings_search_mode(config_path, monkeypatch):
+    """Settings.search.mode берётся из env SEARCH_MODE (SearchSettings)."""
+    clear_llm_env(monkeypatch)
+    monkeypatch.setenv(settings.SEARCH_MODE_ENV, "dense")
+    write_config(config_path, FULL_CONFIG)
+    s = settings.load_settings()
+    assert s.search.mode == "dense"
+
+
+def test_load_settings_search_mode_default(config_path, monkeypatch):
+    """Без SEARCH_MODE Settings.search.mode — `crag`."""
+    clear_llm_env(monkeypatch)
+    write_config(config_path, FULL_CONFIG)
+    s = settings.load_settings()
+    assert s.search.mode == "crag"
+
+
+def test_load_settings_invalid_search_mode_raises(config_path, monkeypatch):
+    """Невалидный SEARCH_MODE -> ConfigError при load_settings() (fail-fast на старте)."""
+    clear_llm_env(monkeypatch)
+    monkeypatch.setenv(settings.SEARCH_MODE_ENV, "typo-mode")
+    write_config(config_path, FULL_CONFIG)
+    with pytest.raises(settings.ConfigError) as exc:
+        settings.load_settings()
+    assert settings.SEARCH_MODE_ENV in str(exc.value)

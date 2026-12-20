@@ -1,11 +1,14 @@
 """Загрузка конфигурации backend из `config.yaml` с переопределением через env.
 
-Источники конфигурации (ADR-005, ADR-009, ADR-011):
+Источники конфигурации (ADR-005, ADR-009, ADR-011, ADR-015):
 - `backend/config.yaml` — параметры подключений и моделей; единственный источник
   имени модели эмбеддингов и путей внутри контейнера (в `.env` не выносятся);
 - переменные окружения `LLM_BASE_URL`/`LLM_MODEL` — адрес и имя модели генерации
   (секция `llm:`); приоритет env > yaml, пустое или незаданное env-значение —
-  берётся из yaml.
+  берётся из yaml;
+- переменная окружения `SEARCH_MODE` — вариант поиска (`retrieval.search`,
+  ADR-015): `crag` (дефолт) | `dense` | `hybrid`; неизвестное значение —
+  `ConfigError` (fail-fast при старте).
 """
 
 import os
@@ -19,6 +22,10 @@ CONFIG_PATH = os.getenv("CONFIG_PATH", "/app/config.yaml")
 
 LLM_BASE_URL_ENV = "LLM_BASE_URL"
 LLM_MODEL_ENV = "LLM_MODEL"
+
+SEARCH_MODE_ENV = "SEARCH_MODE"
+DEFAULT_SEARCH_MODE = "crag"
+SEARCH_MODES = ("crag", "dense", "hybrid")
 
 
 class ConfigError(Exception):
@@ -73,6 +80,13 @@ class DocsSettings:
 
 
 @dataclass
+class SearchSettings:
+    """Вариант поиска (ADR-015): env `SEARCH_MODE`, дефолт `crag`."""
+
+    mode: str
+
+
+@dataclass
 class LogsSettings:
     """Журнал запросов logs/queries.jsonl (ТЗ, ToDo-07)."""
 
@@ -85,6 +99,7 @@ class Settings:
     llm: LlmSettings
     qdrant: QdrantSettings
     docs: DocsSettings
+    search: SearchSettings
     logs: LogsSettings
 
 
@@ -142,13 +157,33 @@ def _nonempty_env(name: str) -> Optional[str]:
     return None
 
 
+def search_mode() -> str:
+    """Вариант поиска из env `SEARCH_MODE` (ADR-015), нормализация strip().lower().
+
+    Незаданное или пустое env — дефолт `DEFAULT_SEARCH_MODE` (`crag`).
+    Значение вне `SEARCH_MODES` — `ConfigError` с допустимыми значениями
+    (fail-fast: опечатка не даёт молчаливый неверный поиск).
+    """
+    raw = os.getenv(SEARCH_MODE_ENV)
+    if raw is None or not raw.strip():
+        return DEFAULT_SEARCH_MODE
+    mode = raw.strip().lower()
+    if mode not in SEARCH_MODES:
+        raise ConfigError(
+            f"Переменная окружения {SEARCH_MODE_ENV}={raw!r} недопустима. "
+            f"Допустимые значения: {', '.join(SEARCH_MODES)} "
+            f"(по умолчанию — {DEFAULT_SEARCH_MODE})"
+        )
+    return mode
+
+
 def _build_settings() -> Settings:
     """Собрать Settings из config.yaml (без кэша — внутренняя функция).
 
     Приоритет для модели генерации: env `LLM_BASE_URL`/`LLM_MODEL` > `llm.*`
     из config.yaml; пустое или незаданное env-значение — дефолт из yaml.
     Модель эмбеддингов (`ollama.model`) и пути контейнера из env не
-    переопределяются (ADR-011).
+    переопределяются (ADR-011). Вариант поиска — env `SEARCH_MODE` (ADR-015).
     """
     config = load_config()
 
@@ -212,6 +247,7 @@ def _build_settings() -> Settings:
             vector_size=qdrant_vector_size,
         ),
         docs=DocsSettings(path=docs_path),
+        search=SearchSettings(mode=search_mode()),
         logs=LogsSettings(path=logs_path),
     )
 

@@ -5,10 +5,12 @@ SearchResult` в отдельном модуле пакета; маршруты 
 при смене варианта поиска не правятся (ToDo-13: BM25, BGE-M3 dense+sparse,
 RRF-фьюжн `fusion`, реранкер `rerank`, query rewriting `rewrite`).
 
-Вариант rewrite (ToDo-13/03) активен в `search`: длинный запрос (порог
-`rewrite.threshold_chars` в config.yaml, дефолт 2000 символов) сжимается
-LLM-вызовом в краткий поисковый запрос — он уходит в dense-поиск и в журнал
-(`SearchResult.queries`), исходный текст остаётся вопросом для генерации.
+Вариант поиска переключается env `SEARCH_MODE` (ADR-015): `crag` (дефолт) |
+`dense` | `hybrid`. Для `dense`/`hybrid` активен rewrite длинных запросов
+(ToDo-13/03): длинный запрос (порог `rewrite.threshold_chars` в config.yaml,
+дефолт 2000 символов) сжимается LLM-вызовом в краткий поисковый запрос — он
+уходит в поиск и в журнал (`SearchResult.queries`), исходный текст остаётся
+вопросом для генерации. `crag` внешний rewrite не применяет.
 
 Контракт SearchResult (проверяется тестами backend/tests/retrieval):
 - `found` — список Found в порядке убывания итоговой релевантности (после
@@ -58,28 +60,54 @@ class RetrievalError(Exception):
     """Ошибка векторного хранилища на этапе поиска (API мапит в 502 Qdrant)."""
 
 
-def search(query: str, limit: int = 5) -> SearchResult:
-    """Единая точка поиска: делегирует активной реализации (сейчас dense).
+def _maybe_rewrite(query: str) -> str:
+    """Rewrite для dense/hybrid (ToDo-13/03): длинный запрос -> краткий поисковый.
 
-    Вариант rewrite (ToDo-13/03): длинный запрос (больше `rewrite.threshold_chars`
-    в config.yaml, дефолт 2000 символов) сжимается LLM-вызовом `extract_query`
-    в краткий поисковый запрос — в поиск уходит он (`queries[0]`), исходный
-    текст остаётся в вопросе для генерации ответа (routes.py); журнал
-    queries.jsonl получает фактически ушедший в поиск запрос. Короткие запросы
-    идут без rewriting: `queries = [query]`. Ошибки извлечения пробрасываются
-    как есть (RequestException -> 502 Ollama в routes.py).
-
-    Вариант hybrid (ToDo-13/05): dense (BGE-M3) + BM25 (Qdrant TEXT index)
-    со слиянием RRF — активная реализация поиска. Ленивый импорт fusion:
-    пакет можно расширять, не трогая вызывающие модули.
+    При `len(query) > rewrite.threshold_chars` (config.yaml, дефолт 2000)
+    запрос сжимается LLM-вызовом `extract_query`; короткие идут как есть.
+    Ошибки извлечения пробрасываются как есть (RequestException -> 502
+    Ollama в routes.py).
     """
-    from .fusion import fuse
     from .rewrite import extract_query, threshold_chars
 
-    search_query = query
     if len(query) > threshold_chars():
-        search_query = extract_query(query)
-    return fuse(search_query, limit)
+        return extract_query(query)
+    return query
+
+
+def search(query: str, limit: int = 5) -> SearchResult:
+    """Единая точка поиска: диспетчер по env `SEARCH_MODE` (ADR-015).
+
+    Режимы (нормализация strip().lower(), дефолт при незаданном/пустом env —
+    `crag`; неизвестное значение — `ConfigError` из `settings.search_mode`):
+
+    - `crag` (дефолт) — двухраундовый dense по порогу уверенности top-1
+      (`crag.search`); **внешний rewrite не применяется** — внутри crag своя
+      логика расширения/сжатия запроса во 2-м раунде;
+    - `dense` — rewrite длинных запросов (`_maybe_rewrite`) + dense top-8
+      (`dense.search`);
+    - `hybrid` — rewrite длинных запросов + dense+BM25 с RRF-фьюжном
+      (`fusion.fuse`).
+
+    Контракт SearchResult одинаков для всех режимов: `found` — по убыванию
+    релевантности, `queries` — фактически ушедшие в поиск запросы (журнал
+    queries.jsonl). Ошибки пробрасываются как есть (routes.py -> 502).
+    """
+    from settings import search_mode
+
+    mode = search_mode()
+    if mode == "hybrid":
+        from .fusion import fuse
+
+        return fuse(_maybe_rewrite(query), limit)
+    if mode == "dense":
+        from .dense import search as dense_search
+
+        return dense_search(_maybe_rewrite(query), limit)
+    # crag — режим по умолчанию (своя логика rewrite/expansion внутри)
+    from .crag import search as crag_search
+
+    return crag_search(query, limit)
 
 
 __all__ = ["Found", "RetrievalError", "SearchResult", "search"]

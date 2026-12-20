@@ -30,6 +30,9 @@ services:
       # Пустое значение -> backend берёт llm.base_url / llm.model из config.yaml.
       LLM_BASE_URL: ${LLM_BASE_URL:-http://host.docker.internal:11434/v1}
       LLM_MODEL: ${LLM_MODEL:-qwen3:8b}
+      # Вариант поиска (ADR-015): crag (дефолт) | dense | hybrid.
+      # Переключение через .env + `docker-compose up -d` (без --build).
+      SEARCH_MODE: ${SEARCH_MODE:-crag}
     extra_hosts:
       - "host.docker.internal:host-gateway"
     # На Linux создать ./logs с правами на запись (контейнер пишет от root):

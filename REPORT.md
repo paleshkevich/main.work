@@ -3,9 +3,12 @@
 > Вставка от AI: документ собран агентом-исполнителем (deep-coder, glm-5.3-flash)
 > по итогам ToDo-13. Все числа взяты напрямую из `eval_results/*.json` (сводки
 > `summary`) и журнала `logs/queries.jsonl`, руками не пересчитывались. Прогоны —
-> 18.12.2026, модель генерации `qwen3:8b` (env `LLM_BASE_URL` через прокси-счётчик
-> токенов `eval/proxy.py`), эмбеддинги `nomic-v1.5-f16:latest` (768d, Ollama на
-> хосте, `backend/config.yaml`). Вставки от AI помечены цитатой «Вставка от AI».
+> 18.12.2026 (`simple`/`chunks`/`topk`/`rewrite`) на эмбеддингах
+> `nomic-v1.5-f16:latest` (768d); `bge-m3-dense`/`crag`/`hybrid` — 19.12.2026
+> на `bge-m3:latest` (1024d). Модель генерации — `qwen3:8b` (env
+> `LLM_BASE_URL` через прокси-счётчик токенов `eval/proxy.py`), Ollama на
+> хосте, модель эмбеддингов — `backend/config.yaml`. Вставки от AI помечены
+> цитатой «Вставка от AI».
 
 ## 1. Таблица экспериментов
 
@@ -19,8 +22,9 @@
 | chunks | `MAX_CHUNK_SIZE` 1600 → 2400 символов (`backend/parser/chunker.py`) | 38 | 26 | 7.4 | 1423 | **Не помог**: дельта correct/search 0/0, выигрыш только tokens −53 |
 | topk | лимит чанков в промпт 5 → 8 (`_ask_core`, `dense.search`) | 42 | 26 | 8.6 | 2075 | Лучший: +4% correct (Q8), search 0, цена tokens +599 — **практически не помог** |
 | rewrite | query rewriting: порог >2000 символов (`backend/retrieval/rewrite.py`) | 42 | 26 | 8.5 | 2075 | **Не помог / дорого**: на коротких вопросах не срабатывает; эквивалентен topk |
-| hybrid | dense (bge-m3 1024d) + BM25 (Qdrant payload TEXT index по `content`) + RRF-слияние (k=60 — серверный дефолт Qdrant): `ensure_payload_index` + `search_hybrid` (`backend/vector_db/indexer.py`), `fusion.fuse` (`backend/retrieval/fusion.py`), секция `hybrid` в `backend/config.yaml` (dense_limit 50 / bm25_limit 50 / top_n 8); эмбеддинги bge-m3 1024d, прогон 19.12.2026 | 85 | 74 | 7.8 | 2862 | **Не помог / ухудшил**: correct −11 к crag (96; потеряны Q9, Q11, Q20 — их возвращает только 2-й dense-раунд crag), search 74 — без изменений (0, BM25 не добавил grep-выигрышных вопросов сверх bge-m3-dense). RRF-выдача даёт более короткий/иной контекст, чем 2-й dense-раунд crag: выигрыш только в цене (tokens −3362, seconds −1.7 к crag). Коммит остаётся в ветке `hybrid`, crag остаётся лучшим |
-| rerank | — | не запускался (backlog) | | | | Заводится по запросу владельца после гибрида (`todo/ToDo-13/06-rerank.md`) |
+| bge-m3-dense | модель эмбеддингов nomic 768d → bge-m3 1024d (`backend/config.yaml`); dense top-8, прогон 19.12.2026 | 85 | 74 | 8.4 | 2873 | **Помог**: correct +43 к simple (38), search +48; база для crag/hybrid |
+| hybrid | dense (bge-m3 1024d) + BM25 (Qdrant payload TEXT index по `content`) + RRF-слияние (k=60 — серверный дефолт Qdrant): `ensure_payload_index` + `search_hybrid` (`backend/vector_db/indexer.py`), `fusion.fuse` (`backend/retrieval/fusion.py`), секция `hybrid` в `backend/config.yaml` (dense_limit 50 / bm25_limit 50 / top_n 8); эмбеддинги bge-m3 1024d, прогон 19.12.2026 | 85 | 74 | 7.8 | 2862 | **Не помог / ухудшил**: correct −11 к crag (96; потеряны Q9, Q11, Q20 — их возвращает только 2-й dense-раунд crag), search 74 — без изменений (0, BM25 не добавил grep-выигрышных вопросов сверх bge-m3-dense). RRF-выдача даёт более короткий/иной контекст, чем 2-й dense-раунд crag: выигрыш только в цене (tokens −3362, seconds −1.7 к crag). Влит в `improve.search` (ToDo-15) как опция `SEARCH_MODE=hybrid`, по умолчанию не используется — crag остаётся лучшим |
+| rerank | — | не выполнялся | | | | **Закрыт — не выполнялся, ограничение ресурсов** (ToDo-13/06): код остался только в ветке `rerank`, в основную не мержится; cross-encoder реранкер не добавлялся |
 | crag | двухраундовый dense по порогу уверенности top-1: score top-1 < `crag.threshold` 0.75 → 2-й раунд — длинный запрос LLM расширяет синонимами, короткий ищется с top_k 20 (`backend/retrieval/crag.py`, секция `crag` в `backend/config.yaml`); эмбеддинги bge-m3 1024d, прогон 19.12.2026 | **96** | **74** | 9.5 | 6224 | **Помог, но дорог**: correct +11 к bge-m3-dense (85; починились Q9, Q11, Q20, деградаций нет) и +58 к simple (38); search 74 — без изменений (2-й раунд не меняет ранжирование, только добирает чанки). Цена: tokens +3351 к bge-m3-dense (2-й dense-раунд на вопросах с низким score top-1), seconds +1.1. Q26 — 502 на LLM-расширении (см. раздел 3); в журнале `queries` — один запрос: расширение не сработало ни на одном отвеченном вопросе (короткие идут с тем же запросом по контракту) |
 
 Повторный прогон лучшего варианта (topk), воспроизводимость при `temperature: 0`,
@@ -73,7 +77,11 @@
 
 ## 3. Разбор 5 ошибок
 
-Ошибки из лучшего варианта `topk` (42%) и базы `simple`; диагноз — по журналу
+Разбор — по ошибкам вариантов `simple`/`topk` (42%): два лучших прогона на
+базе nomic 768d до появления crag. Вариант **crag** (bge-m3 1024d) впоследствии
+починил три из них — Q9, Q11, Q20 (2-й dense-раунд добирает чанки); Q26 — 502
+(лимит контекста LLM на письме 42k, см. ниже) — не лечится на уровне поиска.
+Диагноз — по журналу
 `logs/queries.jsonl` (поле `found`: какие чанки ушли в промпт) и ответам
 `eval_results/*.json`.
 
@@ -228,8 +236,10 @@ reasoning-тегов из ответа вырезаются дополнител
 **Статус сдачи**: выполнены 00-baseline (grep), 01-chunks, 02-topk,
 03-rewrite, 04-bench (замер), 07-crag, 05-hybrid (dense+BM25+RRF — замер
 сделан, **не помог**: 85% / 74% / 7.8 с / 2862 токенов; correct −11 к crag,
-search 0; коммит эксперимента остаётся в ветке `hybrid`, не merge в main);
-06-rerank — backlog, не запускался. Итог: лучший вариант приложения —
+search 0; влит в `improve.search` в ToDo-15, активируется опцией
+`SEARCH_MODE=hybrid`, дефолт — `crag`); 06-rerank — **не выполнялся, закрыт —
+ограничение ресурсов** (код только в ветке `rerank`, в основную не мержится).
+Итог: лучший вариант приложения —
 **crag** (96% / 74% / 9.5 с / 6224 токенов, прогон 19.12.2026 на bge-m3
 1024d, дорого по tokens); bge-m3-dense — 85% / 74% / 8.4 с / 2873;
 hybrid — 85% / 74% / 7.8 с / 2862 (по correct равен bge-m3-dense, crag не

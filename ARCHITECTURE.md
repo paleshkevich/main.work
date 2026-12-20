@@ -2,7 +2,7 @@
 
 Локальная RAG-система ответов на вопросы по базе документов. Полностью офлайн
 (ADR-001): Qdrant для векторов, Ollama на хост-машине для эмбеддингов и
-генерации. Свободные решения — `.ai/adr/` (ADR-001…ADR-013), сводка —
+генерации. Свободные решения — `.ai/adr/` (ADR-001…ADR-015), сводка —
 `DECISIONS.md`.
 
 ## Путь вопроса до ответа
@@ -10,10 +10,10 @@
 ```mermaid
 flowchart LR
     Q[Вопрос<br/>POST /ask, text/plain] --> B[Backend :8000]
-    B --> R[retrieval: dense-поиск]
+    B --> R["retrieval.search<br/>SEARCH_MODE: crag (дефолт) / dense / hybrid"]
     R -- эмбеддинг запроса --> O[Ollama на хосте<br/>host.docker.internal:11434]
     O --> R
-    R -- top-k --> QD[(Qdrant<br/>qdrant:6333)]
+    R -- dense + BM25-prefetch --> QD[(Qdrant<br/>qdrant:6333)]
     R -- контекст чанков --> P[Промпт + qwen3:8b<br/>LLM_BASE_URL/v1]
     P --> O
     P -- ответ + источники --> A[Ответ text/plain<br/>или «В документах нет ответа»]
@@ -23,11 +23,17 @@ flowchart LR
 1. **`POST /ask`** — контракт ТЗ (ADR-012): тело и ответ `text/plain`, порт
    `8000` напрямую в backend (nginx этот путь не маршрутизирует, ADR-004).
    Параллельный JSON-эндпоинт `POST /api/ask` — для фронтенда.
-2. **Поиск** — единый слой `backend/retrieval/`: эмбеддинг вопроса (Ollama,
-   модель из `backend/config.yaml`) → dense top-k в Qdrant (косинус,
-   размерность `qdrant.vector_size`, payload `content` + `metadata`, ADR-002).
-   Альтернативные варианты (гибрид RRF, реранк, rewriting) подменяются в этом
-   же слое без правок маршрутов.
+2. **Поиск** — единый слой `backend/retrieval/`, вариант выбирается env
+   `SEARCH_MODE` (ADR-015), дефолт `crag`:
+   - **crag** (по умолчанию): dense round-1; при score top-1 < 0.75 — round-2
+     (длинный запрос LLM расширяет синонимами `expand_query`, короткий ищется
+     с top_k 20);
+   - **dense**: rewrite длинных запросов (>2000 символов) + dense top-8;
+   - **hybrid**: rewrite длинных + dense top-50 + BM25 (Qdrant payload TEXT
+     index по `content`) + RRF-слияние (серверный Fusion.RRF), top-8.
+   Эмбеддинг вопроса — Ollama (модель из `backend/config.yaml`) → Qdrant
+   (косинус, размерность `qdrant.vector_size`, payload `content` + `metadata`,
+   ADR-002). Режимы подменяются в этом же слое без правок маршрутов.
 3. **Генерация** — OpenAI-совместимый `chat/completions` на
    `{LLM_BASE_URL}/chat/completions`, модель `LLM_MODEL` (дефолт `qwen3:8b`,
    ADR-011). Ответ опирается только на контекст; отказ модели нормализуется к

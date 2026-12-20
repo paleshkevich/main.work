@@ -20,7 +20,7 @@ import vector_db.indexer as indexer
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 from routes import plain_router, router
-from settings import load_settings
+from settings import load_settings, search_mode
 
 SKIP_INDEX_ENV = "SKIP_INDEX_AT_STARTUP"
 
@@ -61,6 +61,12 @@ async def lifespan(app: FastAPI):
     # но uvicorn не начнёт принимать соединения до завершения startup.
     loop = asyncio.get_running_loop()
     await loop.run_in_executor(None, index_at_startup)
+    # Выбранный вариант поиска — в stdout для диагностики переключения
+    # (ADR-015): env SEARCH_MODE, дефолт crag.
+    try:
+        print(f"SEARCH_MODE={search_mode()}", flush=True)
+    except Exception as exc:  # noqa: BLE001 — диагностика не валит старт
+        print(f"[startup] Не удалось определить SEARCH_MODE: {exc}", flush=True)
     yield
 
 

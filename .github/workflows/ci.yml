@@ -1,8 +1,11 @@
 name: CI
 on:
   push:
-    branches: [main, master]
+    # improve.search — рабочая ветка (ToDo-15): CI проверяет текущую работу,
+    # а не только main/master
+    branches: [main, master, improve.search]
   pull_request:
+  workflow_dispatch:
 
 jobs:
   backend:

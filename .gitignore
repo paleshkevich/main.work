@@ -14,7 +14,7 @@ eval/
 project_rag_search-248024-6dca53.md
 report.md
 test/
-backend/tests/
+# backend/tests/ вернулись в git (ToDo-15): тесты — часть кодовой базы
 todo/
 logs/
 # questions.jsonl — локальная копия вопросов ТЗ в корне (кладётся вручную

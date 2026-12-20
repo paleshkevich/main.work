@@ -34,6 +34,10 @@ class HealthResponse(BaseModel):
     status: str = Field(..., description="Статус самого API: ok, если запрос обработан")
     qdrant: bool = Field(..., description="Qdrant доступен")
     ollama: bool = Field(..., description="Ollama доступна")
+    search_mode: str = Field(
+        ...,
+        description="Активный вариант поиска (env SEARCH_MODE, ADR-015): crag | dense | hybrid",
+    )
 
 
 class IndexResponse(BaseModel):

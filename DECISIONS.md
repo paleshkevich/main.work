@@ -53,6 +53,10 @@
   - Причина: ТЗ требует, чтобы `docker compose up` индексировал `docs/`: FastAPI lifespan вызывает `indexer.index_directory` до приёма запросов; ошибки индексации не валят приложение (degraded + лог); `POST /api/index` остаётся; инкрементальность сохраняется.
   - Ссылка: `.ai/adr/ADR-013-автозапуск-индексации.md`
 
+- **Переключение варианта поиска через env `SEARCH_MODE`** (ADR-015)
+  - Причина: эксперименты ToDo-13 дали три варианта (`crag` — лучший, `dense`, `hybrid`); переключение без пересборки образа: env `SEARCH_MODE` (`crag` дефолт / `dense` / `hybrid`), нормализация `strip().lower()`, неизвестное значение — `ConfigError` (fail-fast); смена `.env` + `docker-compose up -d` без `--build`; `GET /api/health` отдаёт `search_mode`; ветка `hybrid` влита в `improve.search` (fusion + BM25 через payload TEXT index, ADR-002).
+  - Ссылка: `.ai/adr/ADR-015-переключение-варианта-поиска-через-env.md`
+
 ### 2. Технические решения
 - **Локальный запуск Ollama**
   - Причина: Исключение зависимости от облачных сервисов и обеспечение низкой задержки.

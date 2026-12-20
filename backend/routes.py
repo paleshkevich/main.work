@@ -39,6 +39,10 @@ import requests
 import retrieval
 from fastapi import APIRouter, HTTPException, Request, Response
 from fastapi.responses import PlainTextResponse
+from retrieval import SearchResult
+from settings import Settings, load_settings
+from vector_db import indexer
+
 from models import (
     AskRequest,
     AskResponse,
@@ -49,9 +53,6 @@ from models import (
     SearchResponse,
     SearchResultItem,
 )
-from retrieval import SearchResult
-from settings import Settings, load_settings
-from vector_db import indexer
 
 router = APIRouter()
 
@@ -125,6 +126,7 @@ def health() -> HealthResponse:
         status="ok",
         qdrant=_qdrant_available(),
         ollama=_ollama_available(),
+        search_mode=load_settings().search.mode,
     )
 
 

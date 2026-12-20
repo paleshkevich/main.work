@@ -2,9 +2,10 @@
 
 Локальная (полностью офлайн, ADR-001) RAG-система Question Answering по базе
 знаний Института плоской космологии — корпус ТЗ `project_rag_search`. Пайплайн
-ответа: **поиск релевантных чанков (dense, Qdrant) → контекст в промпт →
-генерация qwen3:8b (Ollama) → ответ + источники**. Документы индексируются
-автоматически при старте backend, инкрементально (ADR-013).
+ответа: **поиск релевантных чанков (вариант из `SEARCH_MODE`, по умолчанию
+`crag`, ADR-015) → контекст в промпт → генерация qwen3:8b (Ollama) → ответ +
+источники**. Документы индексируются автоматически при старте backend,
+инкрементально (ADR-013).
 
 Документация: архитектура — [ARCHITECTURE.md](ARCHITECTURE.md), сводный реестр
 решений — [DECISIONS.md](DECISIONS.md), ADR — `.ai/adr/`.
@@ -15,10 +16,8 @@
 - **Ollama на хост-машине** (вне Docker, ADR-003): контейнеры обращаются к ней
   по `host.docker.internal:11434`. Ориентир по железу: GPU с 12 ГБ VRAM —
   комфортная скорость генерации; 8 ГБ — работает, но медленнее.
-- **Python 3.10+** на хосте — только для тестов, eval и скачивания модели
-  реранкера (`huggingface_hub`); само приложение живёт в Docker.
-- **Опционально, для варианта rerank**: `huggingface_hub` (`pip install
-  huggingface_hub`) и ~600 МБ на диске под модель `bge-m3-reranker` (int8).
+- **Python 3.10+** на хосте — только для тестов и eval; само приложение живёт
+  в Docker.
 
 ## Подготовка данных (до запуска)
 
@@ -55,34 +54,27 @@ OLLAMA_CONTEXT_LENGTH=16384 ollama serve
   drop/create коллекции, стартовая автоиндексация (ADR-013) пересобираёт
   корпус. Предыдущий вариант — `nomic-v1.5-f16:latest` (768d).
 
-## Модель реранкера (cross-encoder, опционально)
+## Вариант поиска (SEARCH_MODE)
 
-Вариант поиска `rerank` (ToDo-13/06) использует cross-encoder
-`bge-reranker-v2-m3` через ONNX Runtime в контейнере backend (настоящий
-cross-encoder: пара `(query, chunk)` → скалярный скор; Ollama не имеет
-pair-score endpoint). Модель скачивается **один раз на хост** и
-монтируется как volume `./models/bge-reranker:/app/models/reranker:ro`
-(как `docs/`, ADR-008); в git не коммитится (`models/` в `.gitignore`).
+Активный вариант поиска переключается переменной окружения `SEARCH_MODE`
+(ADR-015) — без пересборки образа backend:
 
-```bash
-# скачать только нужный файл квантования (int8, 571 МБ) + tokenizer,
-# не весь репозиторий (8.31 ГБ всех квантований):
-python -c "from huggingface_hub import snapshot_download; snapshot_download('onnx-community/bge-reranker-v2-m3-ONNX', local_dir='./models/bge-reranker', allow_patterns=['onnx/model_quantized.onnx', 'tokenizer.json', 'sentencepiece.bpe.model', 'tokenizer_config.json', 'special_tokens_map.json'])"
-```
+| `SEARCH_MODE` | Реализация | Состав |
+|---|---|---|
+| `crag` (дефолт: env не задан/пуст) | `retrieval.crag.search` | dense round-1; при score top-1 < 0.75 — round-2 (LLM `expand_query` для длинных, top_k 20) |
+| `dense` | `retrieval.dense.search` | rewrite длинных (>2000 символов) + dense top-8 |
+| `hybrid` | `retrieval.fusion.fuse` | rewrite длинных + dense top-50 + BM25 (Qdrant TEXT index по `content`) + RRF, top-8 |
 
-Варианты квантования (в `backend/config.yaml` → `rerank.model_file`):
-`model_quantized.onnx` (int8, 571 МБ, по умолчанию, CPU-оптимум),
-`model_int8.onnx` (571 МБ), `model_q4.onnx` (1.25 ГБ), `model_fp16.onnx`
-(1.14 ГБ), `model.onnx` (FP32, ~2.3 ГБ с `model.onnx_data`).
-Tokenizer общий для всех — XLM-Roberta.
+Переключение: изменить `SEARCH_MODE` в `.env` и выполнить
+`docker-compose up -d` (**без** `--build` — пересоздание контейнера, образ не
+пересобирается). Неизвестное значение валит старт backend с понятной ошибкой
+(`ConfigError`). Текущий режим видно в `GET /api/health` (поле `search_mode`)
+и в логе backend при старте (`SEARCH_MODE=...`). По замерам ТЗ лучший —
+`crag` (96/74), `dense`/`hybrid` оставлены как опции (см. `REPORT.md`).
 
 ## Запуск
 
 ```bash
-# Если включён вариант rerank (ToDo-13/06) — сначала скачать модель реранкера
-# (см. «Модель реранкера» выше) в ./models/bge-reranker/. Иначе backend
-# упадёт при стартовой загрузке InferenceSession (RetrievalError → 502).
-
 docker-compose up -d --build
 docker-compose logs --tail=50 backend   # дождаться индексации (до 10 минут при первом старте)
 ```
@@ -122,6 +114,7 @@ http://localhost:8080 — единая точка входа nginx (`/` → fron
 |---|---|---|
 | `LLM_BASE_URL` | `http://host.docker.internal:11434/v1` | адрес OpenAI-совместимого API генерации (приоритет env > `backend/config.yaml`, ADR-011) |
 | `LLM_MODEL` | `qwen3:8b` | имя модели генерации |
+| `SEARCH_MODE` | `crag` | вариант поиска: `crag` \| `dense` \| `hybrid` (ADR-015, переключение без `--build`) |
 | `MD_HOST_PATH` | `./docs` | папка с документами на хосте (монтируется read-only как `/data/docs`) |
 | `NGINX_PORT` / `BACKEND_PORT` / `FRONTEND_PORT` / `QDRANT_PORT` | `8080` / `8000` / `3000` / `6333` | публикуемые порты (только `127.0.0.1`) |
 
@@ -166,11 +159,11 @@ CI (GitHub Actions, `.github/workflows/ci.yml`) на каждый push/PR зап
 
 ## Соблюдение ADR
 
-Система следует ADR-001…ADR-014 (`.ai/adr/`, сводка в `DECISIONS.md`): локальная
+Система следует ADR-001…ADR-015 (`.ai/adr/`, сводка в `DECISIONS.md`): локальная
 работа без облачных сервисов (ADR-001), Qdrant как единственное векторное
 хранилище (ADR-002), Ollama на хосте через `host.docker.internal` (ADR-003),
 nginx: `/` → frontend, `/api` → backend (ADR-004), поток данных через backend
 (ADR-005), документы read-only (ADR-008), env-граница `LLM_BASE_URL`/`LLM_MODEL`
 (ADR-011), контракт `POST /ask` и журнал (ADR-012), автозапуск индексации
-(ADR-013), фронтенд только через `/api` (ADR-010), cross-encoder реранкер через
-ONNX Runtime с volume mount модели (ADR-014).
+(ADR-013), фронтенд только через `/api` (ADR-010), вариант поиска через env
+`SEARCH_MODE` (ADR-015).
