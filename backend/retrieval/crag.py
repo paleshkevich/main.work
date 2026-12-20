@@ -3,24 +3,22 @@
 Гипотеза: при низком Cosine `score` top-1 (ниже `crag.threshold`, дефолт 0.75)
 первый dense-поиск, скорее всего, промахнулся — срабатывает второй раунд:
 - длинный запрос (больше `rewrite.threshold_chars`, тот же порог, что в
-  ToDo-13/03): LLM расширяет запрос синонимами (`expand_query`) и dense идёт
+  ToDo-13/03): LLM расширяет запрос синонимами (`expand_query`) и fusion идёт
   по расширенному запросу с `crag.top_k` (дефолт 20);
-- короткий запрос: тот же запрос, но `top_k` увеличен до `crag.top_k`
-  (релевантный чанк мог не попасть в топ-8 первого раунда).
+- короткий запрос: fusion по тому же запросу, но с `crag.top_k`.
 
-Если второй раунд пуст — возвращается результат первого (не ухудшать);
-если порог не сработал — первый раунд как есть (queries = [query]).
+Round1 — `dense.search` (Cosine, сильный базовый поиск), round2 — `fusion.fuse`
+(dense + BM25 + server-side RRF Qdrant, ToDo-17/01): BM25 ловит точные термины,
+которые dense промахнул. Порог 2-го раунда — `crag.threshold` (Cosine-шкала
+round1=dense), не `hybrid_threshold` (RRF): ToDo-17 (round1=fusion) провален —
+85 correct vs 96 у crag-dense, вариант откачен.
 
 Калибровка порога — по прогону bge-m3-dense (коммит 2ca8848): p25 score
 top-1 = 0.7979, медиана 0.8161; порог 0.75 ниже p10 (0.5654) -> второй раунд
 срабатывает только на явных промахах.
 
-Порог 2-го раунда зависит от шкалы round1 (ToDo-17/01): при round1=fusion
-score — это RRF (~1/(60+rank), порядок 0.016), к которому `crag.threshold`
-(0.75, Cosine) неприменим. Для fusion используется отдельный порог
-`crag.hybrid_threshold` (RRF-шкала); дефолт 0.0 — 2-й раунд выключен, пока
-порог не откалиброван через eval (ToDo-17/04). `crag.threshold` остаётся
-порогом Cosine для round1=dense.
+Если второй раунд пуст — возвращается результат первого (не ухудшать);
+если порог не сработал — первый раунд как есть (queries = [query]).
 
 Ошибки пробрасываются как есть — HTTP-коды ставит routes.py:
 - requests.RequestException (сеть/HTTP к LLM expansion) -> 502 «Ollama
@@ -38,9 +36,6 @@ from .rewrite import _IM_TOKEN_RE, _THINK_RE
 # (crag — оптимизация, падать из-за неё нельзя, как и rewrite).
 DEFAULT_CRAG_THRESHOLD = 0.75
 DEFAULT_CRAG_TOP_K = 20
-# Порог 2-го раунда на RRF-шкале (round1=fusion); 0.0 — 2-й раунд выключен
-# до калибровки через eval (ToDo-17/04).
-DEFAULT_CRAG_HYBRID_THRESHOLD = 0.0
 
 # Промпт расширения: синонимы и ключевые термины, без ответа и без пояснений.
 # Не путать с EXTRACT_PROMPT из rewrite.py: тот сжимает длинное письмо,
@@ -54,7 +49,8 @@ EXPAND_PROMPT = (
 # Таймаут вызова LLM на расширение — как в rewrite.py (REWRITE_TIMEOUT).
 REWRITE_TIMEOUT = 300
 
-# Reasoning-блоки qwen3 (<think>...</think>) и ChatML-маркеры отрезаются так же,
+# Reasoning-блоки qwen3 (блок в угловых скобках think) и ChatML-маркеры
+# отрезаются так же,
 # как в rewrite.py (общие регэкспы импортируются, не дублируются).
 
 
@@ -72,24 +68,6 @@ def crag_threshold() -> float:
         return value if value and value > 0 else DEFAULT_CRAG_THRESHOLD
     except Exception:
         return DEFAULT_CRAG_THRESHOLD
-
-
-def crag_hybrid_threshold() -> float:
-    """Порог уверенности top-1 на RRF-шкале: config.yaml `crag.hybrid_threshold`.
-
-    Применим при round1=fusion (score — RRF ~1/(60+rank), порядок 0.016),
-    отдельный от `crag.threshold` (Cosine, round1=dense). По образцу
-    crag_threshold(): секция Settings для crag не заводилась. Конфиг
-    недоступен/секция отсутствует или значение некорректно (не float / <= 0)
-    -> DEFAULT_CRAG_HYBRID_THRESHOLD (0.0 — 2-й раунд выключен до калибровки,
-    ToDo-17/04): crag — оптимизация, падать из-за неё нельзя.
-    """
-    try:
-        node = load_config().get("crag")
-        value = float(node.get("hybrid_threshold")) if isinstance(node, dict) else None
-        return value if value and value > 0 else DEFAULT_CRAG_HYBRID_THRESHOLD
-    except Exception:
-        return DEFAULT_CRAG_HYBRID_THRESHOLD
 
 
 def crag_top_k() -> int:
@@ -135,42 +113,42 @@ def expand_query(query: str) -> str:
         content = None
     if not isinstance(content, str) or not content.strip():
         raise ValueError("LLM вернула некорректный ответ на расширение запроса")
-    # Reasoning-блоки (<think>...</think>) и ChatML-маркеры отрезаются, как в rewrite.py.
+    # Reasoning-блоки (блок в угловых скобках think) и ChatML-маркеры
+    # отрезаются, как в rewrite.py.
     return _THINK_RE.sub("", _IM_TOKEN_RE.sub("", content)).strip()
 
 
 def search(query: str, limit: int = 8) -> SearchResult:
-    """Двухраундовый поиск по порогу уверенности top-1 (ToDo-13/07, ToDo-17/02).
+    """Двухраундовый поиск по порогу уверенности top-1 (ToDo-13/07, ToDo-18/01).
 
-    Первый раунд — `fusion.fuse` (dense + BM25 + server-side RRF Qdrant,
-    ToDo-17/01) исходного запроса с `limit`. Если выдача пустая или
-    RRF-score top-1 >= порога (`crag.hybrid_threshold`, RRF-шкала) —
-    возвращаем первый раунд (queries = [query]); score top-1 < 0 — защита
-    от некорректного скоринга (RRF > 0, но на случай сбоя Qdrant), второй
-    раунд не запускается. Дефолт `hybrid_threshold = 0.0` -> 2-й раунд
-    выключен (score >= 0 всегда) до калибровки через eval (ToDo-17/04):
-    crag = чистый hybrid. Иначе второй раунд:
+    Первый раунд — `dense.search` (Cosine, ToDo-13/07) исходного запроса с
+    `limit`. Если выдача пустая, score top-1 < 0 (защита от некорректного
+    скоринга) или score >= `crag.threshold` (Cosine, 0.75) — возвращаем первый
+    раунд (queries = [query]). Иначе второй раунд — `fusion.fuse` (dense + BM25
+    + server-side RRF Qdrant, ToDo-17/01): BM25 ловит точные термины, которые
+    dense промахнул.
     - длинный запрос (len > rewrite.threshold_chars): fuse по расширенному
       LLM запросу с `crag.top_k`, queries = [query, expanded];
     - короткий: fuse по тому же запросу с `crag.top_k`, queries = [query]
       (запрос не менялся — в журнал уходит один).
     Пустой второй раунд -> первый (не ухудшать, queries = [query]).
 
-    `crag.threshold` (Cosine, 0.75) — порог для round1=dense; при
-    round1=fusion score — RRF (~1/(60+rank)), к нему неприменим.
+    Примечание: ToDo-17 (round1=fusion, триггер по RRF-порогу) провален —
+    85 correct vs 96 у crag-dense; round1 возвращён к dense, триггер —
+    `crag.threshold` (Cosine), `crag.hybrid_threshold` убран.
     """
+    from .dense import search as _dense_search
     from .fusion import fuse
     from .rewrite import threshold_chars
 
-    first = fuse(query, limit=limit)
-    # Триггер 2-го раунда: low-confidence top-1 по RRF-шкале.
-    # score < 0 — защита от некорректного скоринга (RRF > 0, но
-    # на случай сбоя Qdrant); hybrid_threshold = 0.0 → 2-й раунд
-    # выключен (score >= 0 всегда) до калибровки (ToDo-17/04).
+    first = _dense_search(query, limit=limit)
+    # Триггер 2-го раунда: low-confidence top-1 по Cosine-шкале
+    # (round1=dense). crag.threshold 0.75 откалиброван ниже p10
+    # (коммит 2ca8848, p10 0.5654) — 2-й раунд только на явных промахах.
     if (
         not first.found
         or first.found[0].score < 0
-        or first.found[0].score >= crag_hybrid_threshold()
+        or first.found[0].score >= crag_threshold()
     ):
         return first
     if len(query) > threshold_chars():
