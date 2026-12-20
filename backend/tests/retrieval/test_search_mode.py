@@ -150,6 +150,17 @@ def test_hybrid_uses_fusion_with_rewrite(monkeypatch, mode_mocks):
     assert mode_mocks["crag"] == []
 
 
+def test_hybrid_short_query_no_rewrite(monkeypatch, mode_mocks):
+    """hybrid: короткий запрос (<= rewrite.threshold_chars) уходит в fusion.fuse
+    как есть, extract_query не вызывается."""
+    monkeypatch.setenv(SEARCH_MODE_ENV, "hybrid")
+    retrieval_package.search("вопрос")
+    assert mode_mocks["fusion"] == [{"query": "вопрос", "limit": 5}]
+    assert mode_mocks["extract"] == []
+    assert mode_mocks["dense"] == []
+    assert mode_mocks["crag"] == []
+
+
 # --- невалидный режим -------------------------------------------------------------
 
 

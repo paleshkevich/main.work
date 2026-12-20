@@ -400,3 +400,19 @@ def test_load_settings_invalid_search_mode_raises(config_path, monkeypatch):
     with pytest.raises(settings.ConfigError) as exc:
         settings.load_settings()
     assert settings.SEARCH_MODE_ENV in str(exc.value)
+
+
+def test_explicit_search_section_in_yaml_ignored(config_path, monkeypatch):
+    """Секция `search:` в config.yaml допустима, но режим берётся только из env
+    SEARCH_MODE (ADR-015): yaml search.mode игнорируется, env не задан -> `crag`."""
+    clear_llm_env(monkeypatch)
+    write_config(
+        config_path,
+        FULL_CONFIG
+        + """
+    search:
+      mode: dense
+""",
+    )
+    s = settings.load_settings()
+    assert s.search.mode == "crag"
