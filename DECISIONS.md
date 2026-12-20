@@ -57,6 +57,10 @@
   - Причина: эксперименты ToDo-13 дали три варианта (`crag` — лучший, `dense`, `hybrid`); переключение без пересборки образа: env `SEARCH_MODE` (`crag` дефолт / `dense` / `hybrid`), нормализация `strip().lower()`, неизвестное значение — `ConfigError` (fail-fast); смена `.env` + `docker-compose up -d` без `--build`; `GET /api/health` отдаёт `search_mode`; ветка `hybrid` влита в `improve.search` (fusion + BM25 через payload TEXT index, ADR-002).
   - Ссылка: `.ai/adr/ADR-015-переключение-варианта-поиска-через-env.md`
 
+- **crag поверх hybrid: round1 = dense+BM25+RRF, отдельный RRF-порог** (ADR-016)
+  - Причина: эксперимент ToDo-17 объединил `crag` и `hybrid` — round1 `crag.search` через `fusion.fuse` (dense+BM25+серверный RRF), триггер 2-го раунда — отдельный порог `crag.hybrid_threshold` в RRF-шкале (`config.yaml`, не env — по ADR-011; дефолт 0.0 — 2-й раунд выключен), round2 (expand_query/top_k) тоже через `fusion.fuse`; диспетчер `retrieval.search` и `SEARCH_MODE=crag` (ADR-015) не меняются. Итог замера: каскад не помог / ухудшил — correct 85 vs 96 у crag при том же search 74 (выигрыш только в цене: tokens −3361, seconds −1.7); 2-й раунд на корпусе не срабатывает (RRF top-1 ≥ 0.5); порог 0.45 оставлен по решению владельца, crag (dense round1) остаётся лучшим вариантом.
+  - Ссылка: `.ai/adr/ADR-016-crag-поверх-hybrid.md`
+
 ### 2. Технические решения
 - **Локальный запуск Ollama**
   - Причина: Исключение зависимости от облачных сервисов и обеспечение низкой задержки.
