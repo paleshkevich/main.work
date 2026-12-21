@@ -123,7 +123,8 @@ Q9/Q11 search=0.5), порог уверенности их не ловит по 
 ToDo-18 (round2=fusion поверх dense) — 96 без изменений (BM25
 неотличим от dense в round2). **crag (dense round1 + dense round2 +
 expand_query для длинных, 96/74; после калибровки `crag.top_k=12`
-в ToDo-20 — 7.7 с / 3998 токенов) — финальный лучший
+в ToDo-20 и `crag.context_chunks=12` в ToDo-21/A — 8.4 с / 4024 токена) —
+финальный лучший
 вариант**; `SEARCH_MODE=crag` (дефолт, ADR-015) не меняется;
 `crag.threshold` 0.75 (Cosine) — в `backend/config.yaml`, не env
 (ADR-011).
@@ -139,13 +140,23 @@ expand_query для длинных, 96/74; после калибровки `crag
 `crag.top_k`, но `SearchResult.found` усекается до
 `crag_context_chunks(limit)` в обеих ветках (короткие и длинные
 запросы). `SearchResult.queries` (`[query]` / `[query, expanded]`)
-и round1 (`dense.search(limit=limit)`) не меняются. Опция
-`crag.context_chunks` в `config.yaml` закомментирована (дефолт
-`limit` = усечение до запрошенного размера контекста); раскомментировать
-для контекста больше `limit` при уменьшенном `top_k`. Дополнительно:
+и round1 (`dense.search(limit=limit)`) не меняются. Дополнительно:
 `SearchRequest.limit` default 5 → 8 — выравнивание дефолтов `/api/ask`
 с `/ask` (`ge=1, le=50` сохранён): одинаковый `limit` → одинаковый
 размер контекста и одинаковый round1 в любом режиме.
+
+**Итог ToDo-21/A (21.12.2026):** при дефолте `context_chunks = limit = 8`
+усечение режет round2 до 8 чанков — замер `crag-settings` дал
+85/74/2896 (потеряны Q9/Q11/Q20, как при `top_k=8`): нужные чанки
+stояли в хвосте 9..12 пула round2. Решение владельца — вариант A:
+в `backend/config.yaml` задано `crag.context_chunks: 12` (под
+`top_k=12`). Перезамеры на актуальном коде (21.12.2026) через
+`scripts/compare_eval.py` к эталону `crag.json` (96/74/9.5/6224):
+`crag-context-chunks.json` — 96/74/8.4/4024 (дельта correct 0,
+search 0, tokens −2200); `crag-round2-dense.json` — 96/74/8.1/4048
+(дельта 0, воспроизводимость round2=dense). Итог: 96/74 при ~4024
+токенах (−35% к 6224); `crag.top_k=12` + `crag.context_chunks=12` —
+финальная конфигурация crag.
 
 **Код приведён к настоящему ADR (ToDo-19, 21.12.2026):** экспериментальный
 код ToDo-18/01 (round2=`fusion.fuse`) в `backend/retrieval/crag.py` откачен —
@@ -158,9 +169,9 @@ TEXT-индекса на `content` (`ensure_payload_index`) — теперь о�
 только в `SEARCH_MODE=hybrid`; (3) `fusion.fuse` остаётся в
 `backend/retrieval/fusion.py` для `hybrid` (ADR-015), не удаляется.
 `crag.hybrid_threshold` в `config.yaml` не восстанавливается (убран в
-ToDo-18/02). Воспроизводимость финала подтверждена замером
-`crag-round2-dense` (ToDo-19/04): дельта 0 по всем 26 вопросам к эталону
-`crag.json` (correct 96, search 74).
+ToDo-18/02). Воспроизводимость финала подтверждена перезамером
+`crag-round2-dense` (ToDo-19/04, 21.12.2026): 96/74/8.1/4048, дельта 0
+по всем 26 вопросам к эталону `crag.json` (correct 96, search 74).
 
 **Итог калибровки `crag.top_k` (ToDo-20, 21.12.2026, round2=dense):**
 размер round2 для коротких запросов откалиброван замером {8, 12, 16}
@@ -172,11 +183,12 @@ ToDo-18/02). Воспроизводимость финала подтвержд�
 стабильно HTTP 502 в двух прогонах, кандидат отпал}.
 **Финал: `crag.top_k = 12`** — минимальное значение с correct ≥ 96
 и search ≥ 74: Q9/Q11/Q20 удерживаются уже в топ-12 round2, добор
-чанков 13..20 качество не меняет. Итоговые числа лучшего варианта:
-96/74/7.7/3998 (tokens −36% к 6224 при том же 96/74). Значение
+чанков 13..20 качество не меняет. Значение
 зафиксировано в `backend/config.yaml` (секция `crag`, не env —
 ADR-011); остальные параметры crag (`threshold` 0.75, Cosine) и
-`SEARCH_MODE=crag` (ADR-015) не меняются.
+`SEARCH_MODE=crag` (ADR-015) не меняются. При действующем
+`context_chunks=12` (ToDo-21/A) итоговые числа финала — 96/74/8.4/4024
+(см. «Итог ToDo-21/A» выше).
 
 **Альтернативы ToDo-18:**
 - D3 — dense → expand+hybrid round2 (LLM-расширение + hybrid в каждом
@@ -189,4 +201,5 @@ ADR-011); остальные параметры crag (`threshold` 0.75, Cosine) 
 **Решение принято 2026-12-20** (обновлено 2026-12-21: финальное
 решение владельца — тема каскада закрыта, crag-dense — финальный
 лучший; код приведён к ADR в ToDo-19 — round2 = `dense.search`;
-калибровка ToDo-20 — `crag.top_k = 12`, 96/74/7.7/3998).
+калибровка ToDo-20 — `crag.top_k = 12`; ToDo-21/A — `context_chunks: 12`
+в `config.yaml`, финал 96/74/8.4/4024).

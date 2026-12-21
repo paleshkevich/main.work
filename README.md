@@ -61,7 +61,7 @@ OLLAMA_CONTEXT_LENGTH=16384 ollama serve
 
 | `SEARCH_MODE` | Реализация | Состав |
 |---|---|---|
-| `crag` (дефолт: env не задан/пуст) | `retrieval.crag.search` | dense round-1; при score top-1 < 0.75 — round-2 через `fusion.fuse` (dense+BM25+RRF, LLM `expand_query` для длинных, top_k 20). Round-2 через fusion не дал роста поверх dense (ToDo-18, ADR-016), но и не ухудшил — оставлен |
+| `crag` (дефолт: env не задан/пуст) | `retrieval.crag.search` | dense round-1; при score top-1 < 0.75 — round-2 = `dense.search` (Cosine, единая шкала `Found.score`): LLM `expand_query` для длинных, пул `crag.top_k=12` для коротких; в промпт — `crag.context_chunks=12` чанков (`found` усекается до него). `fusion.fuse` в crag не используется (только `SEARCH_MODE=hybrid`, ADR-016) |
 | `dense` | `retrieval.dense.search` | rewrite длинных (>2000 символов) + dense top-8 |
 | `hybrid` | `retrieval.fusion.fuse` | rewrite длинных + dense top-50 + BM25 (Qdrant TEXT index по `content`) + RRF, top-8 |
 

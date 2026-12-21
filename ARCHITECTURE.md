@@ -13,7 +13,7 @@ flowchart LR
     B --> R["retrieval.search<br/>SEARCH_MODE: crag (дефолт) / dense / hybrid"]
     R -- эмбеддинг запроса --> O[Ollama на хосте<br/>host.docker.internal:11434]
     O --> R
-    R -- dense + BM25-prefetch --> QD[(Qdrant<br/>qdrant:6333)]
+    R -- dense (crag/dense)<br/>dense+BM25 (hybrid) --> QD[(Qdrant<br/>qdrant:6333)]
     R -- контекст чанков --> P[Промпт + qwen3:8b<br/>LLM_BASE_URL/v1]
     P --> O
     P -- ответ + источники --> A[Ответ text/plain<br/>или «В документах нет ответа»]
@@ -25,12 +25,15 @@ flowchart LR
    Параллельный JSON-эндпоинт `POST /api/ask` — для фронтенда.
 2. **Поиск** — единый слой `backend/retrieval/`, вариант выбирается env
    `SEARCH_MODE` (ADR-015), дефолт `crag`:
-   - **crag** (по умолчанию): dense round-1; при score top-1 < 0.75 — round-2
-     через `fusion.fuse` (dense+BM25+серверный RRF Qdrant): длинный запрос LLM
-     расширяет синонимами `expand_query`, короткий ищется с top_k 20. Round-2
-     через fusion добавлен в ToDo-18 (замер: не помог поверх dense —
-     `fusion.fuse` включает dense-prefetch, потому выдача неотличима от dense
-     round-2); тема каскада crag+hybrid закрыта (ADR-016);
+   - **crag** (по умолчанию): dense round-1; при score top-1 < 0.75 —
+     round-2 = `dense.search` (Cosine, единая шкала `Found.score`):
+     длинный запрос LLM расширяет синонимами `expand_query`, короткий
+     ищется с `crag.top_k=12`; в промпт — `crag.context_chunks=12` чанков
+     (`found` усекается до него). `fusion.fuse` в crag не используется
+     (только `SEARCH_MODE=hybrid`, ADR-016); тема каскада crag+hybrid
+     закрыта — ToDo-18 (round2=fusion) роста не дал, ToDo-19 вернул
+     round2=dense, ToDo-20 откалибровал `top_k=12`, ToDo-21/A задал
+     `context_chunks: 12` (96/74/8.4/4024);
    - **dense**: rewrite длинных запросов (>2000 символов) + dense top-8;
    - **hybrid**: rewrite длинных + dense top-50 + BM25 (Qdrant payload TEXT
      index по `content`) + RRF-слияние (серверный Fusion.RRF), top-8.
@@ -74,7 +77,7 @@ Qdrant (каноничный поток данных: парсер не пише
 
 ## Форматы и стратегии чанкования
 
-`backend/parser/chunker.py` — диспетчер по расширению (лимит чанка 1600
+`backend/parser/chunker.py` — диспетчер по расширению (лимит чанка 2400
 символов, чанк = `{content, header, chunk_idx}`):
 
 - **`.md`** — секции по заголовкам `#`…`######` (fenced-блоки не считаются
