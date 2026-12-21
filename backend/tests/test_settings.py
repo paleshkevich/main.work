@@ -416,3 +416,138 @@ def test_explicit_search_section_in_yaml_ignored(config_path, monkeypatch):
     )
     s = settings.load_settings()
     assert s.search.mode == "crag"
+
+
+# --- Секции crag/hybrid/rewrite в Settings (ToDo-22) -----------------------------
+# FULL_CONFIG записан с отступом в 4 пробела — дописываемые секции в том же
+# стиле, иначе yaml.safe_load падает на смешанных отступах.
+
+
+def test_crag_settings_parsed_from_config(config_path, monkeypatch):
+    """Секция crag парсится в Settings.crag (threshold/top_k/context_chunks)."""
+    clear_llm_env(monkeypatch)
+    write_config(
+        config_path,
+        FULL_CONFIG + "    crag:\n      threshold: 0.6\n      top_k: 12\n",
+    )
+    s = settings.load_settings()
+    assert s.crag.threshold == 0.6
+    assert s.crag.top_k == 12
+    assert s.crag.context_chunks is None  # ключ не задан -> None (= limit)
+
+
+def test_crag_settings_context_chunks_parsed(config_path, monkeypatch):
+    """crag.context_chunks парсится как Optional[int]."""
+    clear_llm_env(monkeypatch)
+    write_config(
+        config_path,
+        FULL_CONFIG
+        + "    crag:\n      threshold: 0.75\n      top_k: 20\n      context_chunks: 12\n",
+    )
+    s = settings.load_settings()
+    assert s.crag.context_chunks == 12
+
+
+def test_crag_settings_defaults_when_section_missing(config_path, monkeypatch):
+    """Секция crag отсутствует -> дефолты 0.75/20/None (обратная совместимость)."""
+    clear_llm_env(monkeypatch)
+    write_config(config_path, FULL_CONFIG)
+    s = settings.load_settings()
+    assert s.crag.threshold == settings.DEFAULT_CRAG_THRESHOLD
+    assert s.crag.top_k == settings.DEFAULT_CRAG_TOP_K
+    assert s.crag.context_chunks is None
+
+
+def test_crag_settings_invalid_threshold_raises(config_path, monkeypatch):
+    """crag.threshold: -1 -> ConfigError (fail-fast, не молчаливый дефолт)."""
+    clear_llm_env(monkeypatch)
+    write_config(config_path, FULL_CONFIG + "    crag:\n      threshold: -1\n")
+    with pytest.raises(settings.ConfigError) as exc:
+        settings.load_settings()
+    assert "threshold" in str(exc.value)
+
+
+def test_crag_settings_invalid_top_k_raises(config_path, monkeypatch):
+    """crag.top_k: 0 -> ConfigError."""
+    clear_llm_env(monkeypatch)
+    write_config(config_path, FULL_CONFIG + "    crag:\n      top_k: 0\n")
+    with pytest.raises(settings.ConfigError):
+        settings.load_settings()
+
+
+def test_crag_settings_invalid_context_chunks_raises(config_path, monkeypatch):
+    """crag.context_chunks: abc -> ConfigError."""
+    clear_llm_env(monkeypatch)
+    write_config(config_path, FULL_CONFIG + "    crag:\n      context_chunks: abc\n")
+    with pytest.raises(settings.ConfigError):
+        settings.load_settings()
+
+
+def test_hybrid_settings_parsed_from_config(config_path, monkeypatch):
+    """Секция hybrid парсится в Settings.hybrid."""
+    clear_llm_env(monkeypatch)
+    write_config(
+        config_path,
+        FULL_CONFIG
+        + "    hybrid:\n      dense_limit: 60\n      bm25_limit: 40\n      top_n: 6\n",
+    )
+    s = settings.load_settings()
+    assert s.hybrid.dense_limit == 60
+    assert s.hybrid.bm25_limit == 40
+    assert s.hybrid.top_n == 6
+
+
+def test_hybrid_settings_defaults_when_section_missing(config_path, monkeypatch):
+    """Секция hybrid отсутствует -> дефолты 50/50/8."""
+    clear_llm_env(monkeypatch)
+    write_config(config_path, FULL_CONFIG)
+    s = settings.load_settings()
+    assert s.hybrid.dense_limit == settings.DEFAULT_DENSE_LIMIT
+    assert s.hybrid.bm25_limit == settings.DEFAULT_BM25_LIMIT
+    assert s.hybrid.top_n == settings.DEFAULT_TOP_N
+
+
+def test_hybrid_settings_invalid_value_raises(config_path, monkeypatch):
+    """hybrid.bm25_limit: x -> ConfigError."""
+    clear_llm_env(monkeypatch)
+    write_config(config_path, FULL_CONFIG + "    hybrid:\n      bm25_limit: x\n")
+    with pytest.raises(settings.ConfigError):
+        settings.load_settings()
+
+
+def test_rewrite_settings_parsed_from_config(config_path, monkeypatch):
+    """Секция rewrite парсится в Settings.rewrite."""
+    clear_llm_env(monkeypatch)
+    write_config(
+        config_path, FULL_CONFIG + "    rewrite:\n      threshold_chars: 1500\n"
+    )
+    s = settings.load_settings()
+    assert s.rewrite.threshold_chars == 1500
+
+
+def test_rewrite_settings_defaults_when_section_missing(config_path, monkeypatch):
+    """Секция rewrite отсутствует -> дефолт 2000."""
+    clear_llm_env(monkeypatch)
+    write_config(config_path, FULL_CONFIG)
+    s = settings.load_settings()
+    assert s.rewrite.threshold_chars == settings.DEFAULT_THRESHOLD_CHARS
+
+
+def test_rewrite_settings_invalid_value_raises(config_path, monkeypatch):
+    """rewrite.threshold_chars: '0,75' (опечатка с запятой) -> ConfigError."""
+    clear_llm_env(monkeypatch)
+    write_config(
+        config_path, FULL_CONFIG + '    rewrite:\n      threshold_chars: "0,75"\n'
+    )
+    with pytest.raises(settings.ConfigError):
+        settings.load_settings()
+
+
+def test_search_sections_cached_with_settings(config_path, monkeypatch):
+    """Кэш покрывает и новые секции: повторный load_settings() — тот же объект."""
+    clear_llm_env(monkeypatch)
+    write_config(config_path, FULL_CONFIG + "    crag:\n      threshold: 0.5\n      top_k: 7\n")
+    first = settings.load_settings()
+    second = settings.load_settings()
+    assert first is second
+    assert second.crag.threshold == 0.5

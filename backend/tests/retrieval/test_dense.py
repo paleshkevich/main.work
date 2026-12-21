@@ -27,9 +27,31 @@ if BACKEND_DIR not in sys.path:
     sys.path.insert(0, BACKEND_DIR)
 
 import retrieval as retrieval_package  # noqa: E402
+import settings as settings_module  # noqa: E402
 import vector_db.indexer as indexer  # noqa: E402
 from retrieval import Found, RetrievalError, SearchResult  # noqa: E402
 from retrieval import dense as dense_module  # noqa: E402
+
+# Минимальный валидный конфиг (обязательные секции Settings, ToDo-22):
+# retrieval.search -> _maybe_rewrite -> threshold_chars() -> load_settings()
+# читает config.yaml (fail-fast при отсутствии файла, ToDo-22) — тесты
+# делегирования подменяют CONFIG_PATH на валидный файл.
+VALID_CONFIG = """\
+llm:
+  base_url: http://host.docker.internal:11434/v1
+  model: llm-test-model
+  max_tokens: 2048
+ollama:
+  host: host.docker.internal:11434
+  model: embed-test-model
+qdrant:
+  host: qdrant:6333
+  port: 6333
+  collection: docs
+  vector_size: 1024
+docs:
+  path: /data/md
+"""
 
 
 class FakePoint:
@@ -276,9 +298,15 @@ def test_runtime_error_from_embed_propagates(embed_calls, search_state, monkeypa
 # --- Единая точка: retrieval.search делегирует dense.search (SEARCH_MODE=dense) ---
 
 
-def test_retrieval_search_delegates_to_dense(monkeypatch, embed_calls, search_state):
+def test_retrieval_search_delegates_to_dense(
+    monkeypatch, tmp_path, embed_calls, search_state
+):
     """retrieval.search — единая точка входа (ADR-015): при SEARCH_MODE=dense
     вызывается dense.search, limit доходит до indexer.search."""
+    config = tmp_path / "config.yaml"
+    config.write_text(VALID_CONFIG, encoding="utf-8")
+    monkeypatch.setattr(settings_module, "CONFIG_PATH", str(config))
+    settings_module.reset_settings_cache()
     monkeypatch.setenv("SEARCH_MODE", "dense")
     result = retrieval_package.search("вопрос", limit=2)
 
@@ -290,8 +318,14 @@ def test_retrieval_search_delegates_to_dense(monkeypatch, embed_calls, search_st
     assert search_state["calls"][0]["limit"] == 2
 
 
-def test_retrieval_search_error_mapping_sources(monkeypatch, embed_calls):
+def test_retrieval_search_error_mapping_sources(
+    monkeypatch, tmp_path, embed_calls
+):
     """RetrievalError из dense проходит через retrieval.search наружу."""
+    config = tmp_path / "config.yaml"
+    config.write_text(VALID_CONFIG, encoding="utf-8")
+    monkeypatch.setattr(settings_module, "CONFIG_PATH", str(config))
+    settings_module.reset_settings_cache()
     monkeypatch.setenv("SEARCH_MODE", "dense")
 
     def boom(vector, limit=5):

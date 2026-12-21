@@ -27,6 +27,22 @@ SEARCH_MODE_ENV = "SEARCH_MODE"
 DEFAULT_SEARCH_MODE = "crag"
 SEARCH_MODES = ("crag", "dense", "hybrid")
 
+# --- Дефолты параметров поиска (ToDo-22) ----------------------------------------
+# Единственное место хранения дефолтов секций crag/hybrid/rewrite config.yaml:
+# модули retrieval импортируют отсюда. Отсутствие секции -> дефолт (секции
+# опциональны, обратная совместимость); некорректное значение -> ConfigError
+# (fail-fast, как qdrant.port).
+
+DEFAULT_CRAG_THRESHOLD = 0.75  # порог Cosine score top-1 (round1=dense)
+DEFAULT_CRAG_TOP_K = 20  # размер пула кандидатов round2
+# context_chunks (чанков в промпт после round2) без дефолта: None = limit (ToDo-21)
+
+DEFAULT_DENSE_LIMIT = 50  # кандидатов из dense-выдачи (hybrid)
+DEFAULT_BM25_LIMIT = 50  # кандидатов из BM25-выдачи (hybrid)
+DEFAULT_TOP_N = 8  # чанков в промпт после fusion (hybrid)
+
+DEFAULT_THRESHOLD_CHARS = 2000  # порог query rewriting (символы)
+
 
 class ConfigError(Exception):
     """Понятная ошибка конфигурации: нет файла или отсутствует обязательный ключ."""
@@ -94,6 +110,35 @@ class LogsSettings:
 
 
 @dataclass
+class CragSettings:
+    """Параметры crag (ToDo-13/07, ToDo-21): порог round1 и пул round2.
+
+    `context_chunks` — чанков в промпт после round2; None = дефолт `limit`
+    (усечение до запрошенного размера контекста, ToDo-21).
+    """
+
+    threshold: float
+    top_k: int
+    context_chunks: Optional[int]
+
+
+@dataclass
+class HybridSettings:
+    """Параметры hybrid (ToDo-13/05): размеры prefetch и усечение fusion."""
+
+    dense_limit: int
+    bm25_limit: int
+    top_n: int
+
+
+@dataclass
+class RewriteSettings:
+    """Порог query rewriting в символах (ToDo-13/03)."""
+
+    threshold_chars: int
+
+
+@dataclass
 class Settings:
     ollama: OllamaSettings
     llm: LlmSettings
@@ -101,6 +146,9 @@ class Settings:
     docs: DocsSettings
     search: SearchSettings
     logs: LogsSettings
+    crag: CragSettings
+    hybrid: HybridSettings
+    rewrite: RewriteSettings
 
 
 def load_config() -> dict:
@@ -147,6 +195,59 @@ def _strip_port(host: str) -> str:
         if tail.isdigit():
             return head
     return host
+
+
+def _blank(raw) -> bool:
+    """Пустое значение: ключ отсутствует (None) или строка из одних пробелов."""
+    return raw is None or (isinstance(raw, str) and not raw.strip())
+
+
+def _opt_int(node: dict, key: str, default: int) -> int:
+    """Опциональный int: отсутствие/пусто -> default; некорректное -> ConfigError."""
+    raw = node.get(key)
+    if _blank(raw):
+        return default
+    try:
+        val = int(raw)
+    except (TypeError, ValueError):
+        raise ConfigError(
+            f"Ключ {key} в {CONFIG_PATH} должен быть целым числом, получено: {raw!r}"
+        )
+    if val <= 0:
+        raise ConfigError(f"Ключ {key} в {CONFIG_PATH} должен быть > 0, получено: {val}")
+    return val
+
+
+def _opt_float(node: dict, key: str, default: float) -> float:
+    """Опциональный float: отсутствие/пусто -> default; некорректное -> ConfigError."""
+    raw = node.get(key)
+    if _blank(raw):
+        return default
+    try:
+        val = float(raw)
+    except (TypeError, ValueError):
+        raise ConfigError(
+            f"Ключ {key} в {CONFIG_PATH} должен быть числом, получено: {raw!r}"
+        )
+    if val <= 0:
+        raise ConfigError(f"Ключ {key} в {CONFIG_PATH} должен быть > 0, получено: {val}")
+    return val
+
+
+def _opt_int_nullable(node: dict, key: str, default: Optional[int]) -> Optional[int]:
+    """Опциональный int с nullable-default (None = не задано)."""
+    raw = node.get(key)
+    if _blank(raw):
+        return default
+    try:
+        val = int(raw)
+    except (TypeError, ValueError):
+        raise ConfigError(
+            f"Ключ {key} в {CONFIG_PATH} должен быть целым числом, получено: {raw!r}"
+        )
+    if val <= 0:
+        raise ConfigError(f"Ключ {key} в {CONFIG_PATH} должен быть > 0, получено: {val}")
+    return val
 
 
 def _nonempty_env(name: str) -> Optional[str]:
@@ -233,6 +334,41 @@ def _build_settings() -> Settings:
     if isinstance(logs_node, dict) and logs_node.get("path"):
         logs_path = str(logs_node["path"])
 
+    # Параметры поиска (ToDo-22): секции crag/hybrid/rewrite опциональны —
+    # отсутствие -> дефолты (обратная совместимость со старыми конфигами);
+    # некорректное значение -> ConfigError (fail-fast, как qdrant.port).
+    crag_node = config.get("crag")
+    if isinstance(crag_node, dict) and crag_node:
+        crag_threshold = _opt_float(crag_node, "threshold", DEFAULT_CRAG_THRESHOLD)
+        crag_top_k = _opt_int(crag_node, "top_k", DEFAULT_CRAG_TOP_K)
+        crag_context = _opt_int_nullable(crag_node, "context_chunks", None)
+    else:
+        crag_threshold, crag_top_k, crag_context = (
+            DEFAULT_CRAG_THRESHOLD,
+            DEFAULT_CRAG_TOP_K,
+            None,
+        )
+
+    hybrid_node = config.get("hybrid")
+    if isinstance(hybrid_node, dict) and hybrid_node:
+        hybrid_dense = _opt_int(hybrid_node, "dense_limit", DEFAULT_DENSE_LIMIT)
+        hybrid_bm25 = _opt_int(hybrid_node, "bm25_limit", DEFAULT_BM25_LIMIT)
+        hybrid_top_n = _opt_int(hybrid_node, "top_n", DEFAULT_TOP_N)
+    else:
+        hybrid_dense, hybrid_bm25, hybrid_top_n = (
+            DEFAULT_DENSE_LIMIT,
+            DEFAULT_BM25_LIMIT,
+            DEFAULT_TOP_N,
+        )
+
+    rewrite_node = config.get("rewrite")
+    if isinstance(rewrite_node, dict) and rewrite_node:
+        rewrite_threshold = _opt_int(
+            rewrite_node, "threshold_chars", DEFAULT_THRESHOLD_CHARS
+        )
+    else:
+        rewrite_threshold = DEFAULT_THRESHOLD_CHARS
+
     return Settings(
         ollama=OllamaSettings(host=ollama_host, model=ollama_model),
         llm=LlmSettings(
@@ -249,6 +385,13 @@ def _build_settings() -> Settings:
         docs=DocsSettings(path=docs_path),
         search=SearchSettings(mode=search_mode()),
         logs=LogsSettings(path=logs_path),
+        crag=CragSettings(
+            threshold=crag_threshold, top_k=crag_top_k, context_chunks=crag_context
+        ),
+        hybrid=HybridSettings(
+            dense_limit=hybrid_dense, bm25_limit=hybrid_bm25, top_n=hybrid_top_n
+        ),
+        rewrite=RewriteSettings(threshold_chars=rewrite_threshold),
     )
 
 

@@ -37,15 +37,18 @@ top-1 = 0.7979, медиана 0.8161; порог 0.75 ниже p10 (0.5654) -> 
 """
 
 import requests as requests_lib
-from settings import load_config, load_settings
+from settings import (
+    DEFAULT_CRAG_THRESHOLD,  # noqa: F401  # переэкспорт для тестов (ToDo-22)
+    DEFAULT_CRAG_TOP_K,  # noqa: F401  # переэкспорт для тестов (ToDo-22)
+    load_settings,
+)
 
 from . import SearchResult
 from .rewrite import _IM_TOKEN_RE, _THINK_RE
 
-# Дефолты, если секция crag в config.yaml отсутствует или некорректна
-# (crag — оптимизация, падать из-за неё нельзя, как и rewrite).
-DEFAULT_CRAG_THRESHOLD = 0.75
-DEFAULT_CRAG_TOP_K = 20
+# Дефолты импортируются из settings.py (ToDo-22): единственное место хранения.
+# Секция crag в config.yaml опциональна (отсутствие -> дефолты); некорректное
+# значение -> ConfigError из Settings (fail-fast при старте, ToDo-22).
 
 # Промпт расширения: синонимы и ключевые термины, без ответа и без пояснений.
 # Не путать с EXTRACT_PROMPT из rewrite.py: тот сжимает длинное письмо,
@@ -67,31 +70,16 @@ REWRITE_TIMEOUT = 300
 def crag_threshold() -> float:
     """Порог уверенности из config.yaml `crag.threshold` (Cosine score top-1).
 
-    Сырой dict из load_config(): секция Settings для crag не заводилась
-    (ToDo-13/07 правит только слой retrieval). Конфиг недоступен/секция
-    отсутствует -> DEFAULT_CRAG_THRESHOLD; кривое значение (не float / <= 0) —
-    тоже дефолт: crag — оптимизация, падать из-за неё нельзя.
+    Тонкий делегат к Settings (ToDo-22): парсинг в `_build_settings()` один
+    раз, кэш `load_settings()`. Секция отсутствует -> дефолт; некорректное
+    значение -> ConfigError (fail-fast при старте backend).
     """
-    try:
-        node = load_config().get("crag")
-        value = float(node.get("threshold")) if isinstance(node, dict) else None
-        return value if value and value > 0 else DEFAULT_CRAG_THRESHOLD
-    except Exception:
-        return DEFAULT_CRAG_THRESHOLD
+    return load_settings().crag.threshold
 
 
 def crag_top_k() -> int:
-    """top_k второго раунда из config.yaml `crag.top_k`.
-
-    Аналогично crag_threshold(): некорректное значение (не int / <= 0) —
-    дефолт DEFAULT_CRAG_TOP_K.
-    """
-    try:
-        node = load_config().get("crag")
-        value = int(node.get("top_k")) if isinstance(node, dict) else None
-        return value if value and value > 0 else DEFAULT_CRAG_TOP_K
-    except Exception:
-        return DEFAULT_CRAG_TOP_K
+    """top_k второго раунда из config.yaml `crag.top_k` (делегат к Settings)."""
+    return load_settings().crag.top_k
 
 
 def crag_context_chunks(limit: int) -> int:
@@ -99,16 +87,10 @@ def crag_context_chunks(limit: int) -> int:
 
     Дефолт = limit (усечение до запрошенного размера контекста, как в
     dense); секция crag.context_chunks в config.yaml переопределяет
-    (больше кандидатов в промпте, чем limit). Некорректное значение
-    (не int / <= 0) или недоступный конфиг — limit: crag — оптимизация,
-    падать из-за неё нельзя (как и остальные параметры crag).
+    (больше кандидатов в промпте, чем limit). None = не задано -> limit.
     """
-    try:
-        node = load_config().get("crag")
-        value = int(node.get("context_chunks")) if isinstance(node, dict) else None
-        return value if value and value > 0 else limit
-    except Exception:
-        return limit
+    val = load_settings().crag.context_chunks
+    return val if val and val > 0 else limit
 
 
 def expand_query(query: str) -> str:

@@ -53,6 +53,25 @@ from retrieval import dense as dense_module  # noqa: E402
 from retrieval import fusion as fusion_module  # noqa: E402
 from retrieval import rewrite as rewrite_module  # noqa: E402
 
+# Минимальный валидный конфиг (обязательные секции Settings, ToDo-22):
+# секции crag/hybrid/rewrite опциональны — дописываются в сценариях.
+VALID_CONFIG = """\
+llm:
+  base_url: http://host.docker.internal:11434/v1
+  model: llm-test-model
+  max_tokens: 2048
+ollama:
+  host: host.docker.internal:11434
+  model: embed-test-model
+qdrant:
+  host: qdrant:6333
+  port: 6333
+  collection: docs
+  vector_size: 1024
+docs:
+  path: /data/md
+"""
+
 # Тестовый порог на Cosine-шкале (round1=dense): top-1 score 0.82 >= порога —
 # один раунд; 0.5 < порога — второй раунд.
 CRAG_THRESHOLD = 0.75
@@ -265,8 +284,11 @@ def test_trigger_uses_crag_threshold_not_hybrid(
     ToDo-18/01); fusion.fuse из crag.search не вызывается (импорт убран,
     ToDo-19 — round2 = dense.search)."""
     config = tmp_path / "config.yaml"
-    config.write_text("crag:\n  threshold: 0.9\n", encoding="utf-8")
+    config.write_text(
+        VALID_CONFIG + "crag:\n  threshold: 0.9\n", encoding="utf-8"
+    )
     monkeypatch.setattr(settings_module, "CONFIG_PATH", str(config))
+    settings_module.reset_settings_cache()
     assert crag_module.crag_threshold() == 0.9
     assert not hasattr(crag_module, "crag_hybrid_threshold")
     assert not hasattr(crag_module, "DEFAULT_CRAG_HYBRID_THRESHOLD")
@@ -317,35 +339,57 @@ def test_negative_score_no_second_round(dense_state, fixed_crag_params, expand_c
     assert expand_calls == []
 
 
-# --- Параметры из config.yaml: чтение и дефолты ---------------------------------
+# --- Параметры из config.yaml: чтение, дефолты, fail-fast (ToDo-22) --------------
 
 
 def test_crag_params_read_from_config(monkeypatch, tmp_path):
-    """Секция crag в config.yaml читается (threshold/top_k)."""
+    """Секция crag в config.yaml читается (threshold/top_k) через Settings."""
     config = tmp_path / "config.yaml"
-    config.write_text("crag:\n  threshold: 0.5\n  top_k: 7\n", encoding="utf-8")
+    config.write_text(
+        VALID_CONFIG + "crag:\n  threshold: 0.5\n  top_k: 7\n", encoding="utf-8"
+    )
     monkeypatch.setattr(settings_module, "CONFIG_PATH", str(config))
+    settings_module.reset_settings_cache()
 
     assert crag_module.crag_threshold() == 0.5
     assert crag_module.crag_top_k() == 7
 
 
-def test_crag_invalid_params_fall_to_defaults(monkeypatch, tmp_path):
-    """Некорректные значения (не float/int, <= 0) -> дефолты 0.75 / 20."""
+def test_crag_invalid_params_raise_config_error(monkeypatch, tmp_path):
+    """Некорректные значения (<= 0) -> ConfigError (fail-fast, ToDo-22),
+    а не молчаливый дефолт: опечатка в config.yaml видна при старте backend."""
     config = tmp_path / "config.yaml"
-    config.write_text("crag:\n  threshold: -1\n  top_k: 0\n", encoding="utf-8")
+    config.write_text(
+        VALID_CONFIG + "crag:\n  threshold: -1\n  top_k: 0\n", encoding="utf-8"
+    )
     monkeypatch.setattr(settings_module, "CONFIG_PATH", str(config))
+    settings_module.reset_settings_cache()
+
+    with pytest.raises(settings_module.ConfigError):
+        crag_module.crag_threshold()
+
+
+def test_crag_defaults_when_section_missing(monkeypatch, tmp_path):
+    """Секции crag нет в валидном конфиге -> дефолты 0.75 / 20 (Settings)."""
+    config = tmp_path / "config.yaml"
+    config.write_text(VALID_CONFIG, encoding="utf-8")
+    monkeypatch.setattr(settings_module, "CONFIG_PATH", str(config))
+    settings_module.reset_settings_cache()
 
     assert crag_module.crag_threshold() == crag_module.DEFAULT_CRAG_THRESHOLD
     assert crag_module.crag_top_k() == crag_module.DEFAULT_CRAG_TOP_K
 
 
-def test_crag_defaults_when_config_missing(monkeypatch):
-    """Конфиг недоступен -> ConfigError глотается, дефолты (не падать)."""
-    monkeypatch.setattr(settings_module, "CONFIG_PATH", "/nonexistent/config.yaml")
+def test_crag_defaults_when_config_file_missing(monkeypatch):
+    """Файл конфига отсутствует -> ConfigError из load_settings (fail-fast):
+    чтение параметров больше не глотает ошибку отсутствия конфига (ToDo-22)."""
+    monkeypatch.setattr(
+        settings_module, "CONFIG_PATH", "/nonexistent/config.yaml"
+    )
+    settings_module.reset_settings_cache()
 
-    assert crag_module.crag_threshold() == crag_module.DEFAULT_CRAG_THRESHOLD
-    assert crag_module.crag_top_k() == crag_module.DEFAULT_CRAG_TOP_K
+    with pytest.raises(settings_module.ConfigError):
+        crag_module.crag_threshold()
 
 
 # --- Единая точка: retrieval.search делегирует crag.search (дефолт ADR-015) -----
@@ -381,10 +425,12 @@ def test_context_chunks_from_config_overrides_limit(monkeypatch, tmp_path):
     round2 возвращает 20, found усечён до 12."""
     config = tmp_path / "config.yaml"
     config.write_text(
-        "crag:\n  threshold: 0.75\n  top_k: 20\n  context_chunks: 12\n",
+        VALID_CONFIG
+        + "crag:\n  threshold: 0.75\n  top_k: 20\n  context_chunks: 12\n",
         encoding="utf-8",
     )
     monkeypatch.setattr(settings_module, "CONFIG_PATH", str(config))
+    settings_module.reset_settings_cache()
 
     assert crag_module.crag_context_chunks(8) == 12
 
@@ -393,29 +439,35 @@ def test_context_chunks_smaller_than_limit(monkeypatch, tmp_path):
     """crag.context_chunks < limit: усечение до context_chunks — меньше
     чанков, чем просили (допустимо)."""
     config = tmp_path / "config.yaml"
-    config.write_text("crag:\n  context_chunks: 4\n", encoding="utf-8")
+    config.write_text(
+        VALID_CONFIG + "crag:\n  context_chunks: 4\n", encoding="utf-8"
+    )
     monkeypatch.setattr(settings_module, "CONFIG_PATH", str(config))
+    settings_module.reset_settings_cache()
 
     assert crag_module.crag_context_chunks(8) == 4
 
 
-def test_context_chunks_invalid_falls_to_limit(monkeypatch, tmp_path):
-    """Некорректный context_chunks (не int / <= 0) -> дефолт limit."""
+def test_context_chunks_invalid_raises_config_error(monkeypatch, tmp_path):
+    """Некорректный context_chunks (<= 0 / не int) -> ConfigError (fail-fast,
+    ToDo-22): вместо молчаливого дефолта опечатка видна при старте."""
     config = tmp_path / "config.yaml"
-    config.write_text("crag:\n  context_chunks: 0\n", encoding="utf-8")
     monkeypatch.setattr(settings_module, "CONFIG_PATH", str(config))
-    assert crag_module.crag_context_chunks(8) == 8
+    for bad in ("0", "-3", "abc"):
+        config.write_text(
+            VALID_CONFIG + f"crag:\n  context_chunks: {bad}\n", encoding="utf-8"
+        )
+        settings_module.reset_settings_cache()
+        with pytest.raises(settings_module.ConfigError):
+            crag_module.crag_context_chunks(8)
 
-    config.write_text("crag:\n  context_chunks: -3\n", encoding="utf-8")
-    assert crag_module.crag_context_chunks(8) == 8
 
-    config.write_text("crag:\n  context_chunks: abc\n", encoding="utf-8")
-    assert crag_module.crag_context_chunks(8) == 8
-
-
-def test_context_chunks_missing_section_falls_to_limit(monkeypatch):
+def test_context_chunks_missing_section_falls_to_limit(monkeypatch, tmp_path):
     """Секция crag / ключ context_chunks отсутствует -> дефолт limit."""
-    monkeypatch.setattr(settings_module, "CONFIG_PATH", "/nonexistent/config.yaml")
+    config = tmp_path / "config.yaml"
+    config.write_text(VALID_CONFIG, encoding="utf-8")
+    monkeypatch.setattr(settings_module, "CONFIG_PATH", str(config))
+    settings_module.reset_settings_cache()
     assert crag_module.crag_context_chunks(8) == 8
 
 

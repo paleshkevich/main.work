@@ -42,6 +42,25 @@ from retrieval import fusion as fusion_module  # noqa: E402
 
 VECTOR = [0.1] * 1024
 
+# Минимальный валидный конфиг (обязательные секции Settings, ToDo-22):
+# секции crag/hybrid/rewrite опциональны — дописываются в сценариях.
+VALID_CONFIG = """\
+llm:
+  base_url: http://host.docker.internal:11434/v1
+  model: llm-test-model
+  max_tokens: 2048
+ollama:
+  host: host.docker.internal:11434
+  model: embed-test-model
+qdrant:
+  host: qdrant:6333
+  port: 6333
+  collection: docs
+  vector_size: 1024
+docs:
+  path: /data/md
+"""
+
 
 class FakePoint:
     """Заглушка точки Qdrant: payload + score (как в ответе query_points)."""
@@ -153,10 +172,11 @@ def test_results_truncated_to_limit(embed_calls, hybrid_state, fixed_hybrid_para
 
 
 def test_default_limit_is_top_n_from_config(monkeypatch, tmp_path):
-    """Дефолт limit fuse — hybrid_top_n() из config.yaml (top_n: 8)."""
+    """Дефолт limit fuse — hybrid_top_n() из config.yaml (top_n: 6)."""
     config = tmp_path / "config.yaml"
-    config.write_text("hybrid:\n  top_n: 6\n", encoding="utf-8")
+    config.write_text(VALID_CONFIG + "hybrid:\n  top_n: 6\n", encoding="utf-8")
     monkeypatch.setattr(settings_module, "CONFIG_PATH", str(config))
+    settings_module.reset_settings_cache()
     assert fusion_module.hybrid_top_n() == 6
 
 
@@ -355,10 +375,14 @@ def test_runtime_error_from_search_hybrid_wrapped(
 
 
 def test_retrieval_search_delegates_to_fuse(
-    monkeypatch, embed_calls, hybrid_state, fixed_hybrid_params
+    monkeypatch, tmp_path, embed_calls, hybrid_state, fixed_hybrid_params
 ):
     """retrieval.search — единая точка входа: при SEARCH_MODE=hybrid вызывает
     fusion.fuse, limit доходит."""
+    config = tmp_path / "config.yaml"
+    config.write_text(VALID_CONFIG, encoding="utf-8")
+    monkeypatch.setattr(settings_module, "CONFIG_PATH", str(config))
+    settings_module.reset_settings_cache()
     monkeypatch.setenv("SEARCH_MODE", "hybrid")
     hybrid_state["points"] = make_points(5)
     result = retrieval_package.search("вопрос", limit=2)
@@ -370,24 +394,38 @@ def test_retrieval_search_delegates_to_fuse(
     assert hybrid_state["calls"][0]["bm25_limit"] == 50
 
 
-def test_hybrid_params_invalid_fall_to_defaults(monkeypatch, tmp_path):
-    """Некорректные значения секции hybrid -> дефолты 50/50/8."""
+def test_hybrid_params_invalid_raise_config_error(monkeypatch, tmp_path):
+    """Некорректные значения секции hybrid (<= 0 / не int) -> ConfigError
+    (fail-fast, ToDo-22), а не молчаливый дефолт: опечатка видна при старте."""
     config = tmp_path / "config.yaml"
     config.write_text(
-        "hybrid:\n  dense_limit: -1\n  bm25_limit: 0\n  top_n: x\n",
+        VALID_CONFIG + "hybrid:\n  dense_limit: -1\n  bm25_limit: 0\n  top_n: x\n",
         encoding="utf-8",
     )
     monkeypatch.setattr(settings_module, "CONFIG_PATH", str(config))
+    settings_module.reset_settings_cache()
+
+    with pytest.raises(settings_module.ConfigError):
+        fusion_module.hybrid_dense_limit()
+
+
+def test_hybrid_params_defaults_when_section_missing(monkeypatch, tmp_path):
+    """Секции hybrid нет в валидном конфиге -> дефолты 50/50/8 (Settings)."""
+    config = tmp_path / "config.yaml"
+    config.write_text(VALID_CONFIG, encoding="utf-8")
+    monkeypatch.setattr(settings_module, "CONFIG_PATH", str(config))
+    settings_module.reset_settings_cache()
 
     assert fusion_module.hybrid_dense_limit() == fusion_module.DEFAULT_DENSE_LIMIT
     assert fusion_module.hybrid_bm25_limit() == fusion_module.DEFAULT_BM25_LIMIT
     assert fusion_module.hybrid_top_n() == fusion_module.DEFAULT_TOP_N
 
 
-def test_hybrid_params_defaults_when_config_missing(monkeypatch):
-    """Конфиг недоступен -> дефолты (гибрид не должен падать из-за конфига)."""
+def test_hybrid_params_config_file_missing_raises_config_error(monkeypatch):
+    """Файл конфига отсутствует -> ConfigError из load_settings (fail-fast):
+    чтение параметров больше не глотает ошибку отсутствия конфига (ToDo-22)."""
     monkeypatch.setattr(settings_module, "CONFIG_PATH", "/nonexistent/config.yaml")
+    settings_module.reset_settings_cache()
 
-    assert fusion_module.hybrid_dense_limit() == fusion_module.DEFAULT_DENSE_LIMIT
-    assert fusion_module.hybrid_bm25_limit() == fusion_module.DEFAULT_BM25_LIMIT
-    assert fusion_module.hybrid_top_n() == fusion_module.DEFAULT_TOP_N
+    with pytest.raises(settings_module.ConfigError):
+        fusion_module.hybrid_dense_limit()

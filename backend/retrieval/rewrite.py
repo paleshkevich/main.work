@@ -20,10 +20,11 @@ ADR-011, env LLM_BASE_URL/LLM_MODEL) извлекает краткий поис�
 import re
 
 import requests as requests_lib
-from settings import load_config, load_settings
+from settings import load_settings
 
-# Дефолт порога, если секция rewrite в config.yaml отсутствует (символы).
-DEFAULT_THRESHOLD_CHARS = 2000
+# Дефолт порога импортируется из settings.py (ToDo-22): единственное место
+# хранения. Секция rewrite в config.yaml опциональна (отсутствие -> дефолт);
+# некорректное значение -> ConfigError из Settings (fail-fast при старте).
 
 # Промпт извлечения: краткий поисковый запрос без ответа и без пояснений.
 EXTRACT_PROMPT = (
@@ -46,18 +47,11 @@ _IM_TOKEN_RE = re.compile(r"<\|im_(?:start|end)\|>")
 def threshold_chars() -> int:
     """Порог длины (символы) из config.yaml `rewrite.threshold_chars`.
 
-    Сырой dict из load_config(): секция Settings для rewrite не заводилась
-    (ToDo-13/03 правит только слой retrieval). Конфиг недоступен/секция
-    отсутствует -> DEFAULT_THRESHOLD_CHARS; кривое значение (не int / <= 0) —
-    тоже дефолт: rewriting — оптимизация, а не обязательный путь, падать
-    из-за неё нельзя.
+    Тонкий делегат к Settings (ToDo-22): парсинг в `_build_settings()` один
+    раз, кэш `load_settings()`. Секция отсутствует -> дефолт; некорректное
+    значение -> ConfigError (fail-fast при старте backend).
     """
-    try:
-        node = load_config().get("rewrite")
-        value = int(node.get("threshold_chars")) if isinstance(node, dict) else None
-        return value if value and value > 0 else DEFAULT_THRESHOLD_CHARS
-    except Exception:
-        return DEFAULT_THRESHOLD_CHARS
+    return load_settings().rewrite.threshold_chars
 
 
 def extract_query(long_text: str) -> str:
