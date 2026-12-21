@@ -557,3 +557,59 @@ def test_search_truncates_expanded_round_too(
     assert len(dense_state["calls"]) == 2
     assert result.queries == [long_query, EXPANDED]
     assert len(result.found) == 8  # усечение до limit (context_chunks = limit)
+
+
+# --- ToDo-23 (ADR-017): сбой LLM-расширения не роняет запрос ---------------------
+
+
+def test_expand_failure_degrades_to_first_round(
+    dense_state, fixed_crag_params, monkeypatch
+):
+    """Ошибка LLM-расширения (сеть/HTTP/пустой ответ) -> результат round1,
+    queries=[query], без 502/500 (ToDo-23, ADR-017)."""
+    import requests as requests_lib
+
+    def boom(query):
+        raise requests_lib.exceptions.ConnectionError("mock llm down")
+
+    monkeypatch.setattr(crag_module, "expand_query", boom)
+    long_query = "очень длинный вопрос про устройство института " * 60
+    first = SearchResult(found=make_found(5, top_score=0.5), queries=["q"])
+    dense_state["results"] = [first]
+    result = crag_module.search(long_query, limit=8)
+
+    assert len(dense_state["calls"]) == 1  # round2 не запускался
+    assert result.found == first.found
+    assert result.queries == [long_query]
+
+
+def test_expand_query_condenses_long_query_before_llm(monkeypatch, tmp_path):
+    """expand_query сжимает длинный вход (CSV/дневник) до
+    rewrite.question_max_chars перед LLM (ToDo-23, ADR-017)."""
+    config = tmp_path / "config.yaml"
+    config.write_text(
+        VALID_CONFIG
+        + "rewrite:\n  threshold_chars: 2000\n  question_max_chars: 300\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(settings_module, "CONFIG_PATH", str(config))
+    settings_module.reset_settings_cache()
+    captured = {}
+
+    def fake_post(url, json=None, timeout=None, **kw):
+        captured["content"] = json["messages"][0]["content"]
+        return type(
+            "R",
+            (),
+            {
+                "raise_for_status": lambda self: None,
+                "json": lambda self: {
+                    "choices": [{"message": {"content": "расширенный запрос"}}]
+                },
+            },
+        )()
+
+    monkeypatch.setattr(crag_module.requests_lib, "post", fake_post)
+    long_query = "Сколько ночей отработано?\n\n" + "строка дневника " * 5000
+    assert crag_module.expand_query(long_query) == "расширенный запрос"
+    assert len(captured["content"]) < 1500  # промпт + сжатый вопрос (<=300)

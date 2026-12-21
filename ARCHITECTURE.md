@@ -37,6 +37,14 @@ flowchart LR
    - **dense**: rewrite длинных запросов (>2000 символов) + dense top-8;
    - **hybrid**: rewrite длинных + dense top-50 + BM25 (Qdrant payload TEXT
      index по `content`) + RRF-слияние (серверный Fusion.RRF), top-8.
+   **Длинные входы** (ToDo-23, ADR-017): перед поиском и LLM-вызовами вопрос
+   сжимается format-agnostic `condense_question` до
+   `rewrite.question_max_chars` (1500 символов; оставляются абзацы с
+   признаками вопроса — CSV/JSON/бинарный хвост отсекается); промпт генерации
+   ограничен `llm.max_prompt_chars` (16000, дальние чанки отбрасываются);
+   на `400 exceed_context_size` — повтор с более сильным сжатием (после
+   исчерпания — 413). `question` в журнале — полный исходник, `queries` —
+   сжатые запросы.
    Эмбеддинг вопроса — Ollama (модель из `backend/config.yaml`) → Qdrant
    (косинус, размерность `qdrant.vector_size`, payload `content` + `metadata`,
    ADR-002). Режимы подменяются в этом же слое без правок маршрутов.
@@ -49,7 +57,8 @@ flowchart LR
    `{question, queries, found, answer}` (читает eval).
 
 На ответ до 5 минут (таймаут LLM 300 с; nginx-таймауты выше). Ошибки сервисов —
-HTTP 502/503, всё в `text/plain` для `/ask`.
+HTTP 502/503, всё в `text/plain` для `/ask`; слишком длинный вход после
+исчерпания сжатия — HTTP 413.
 
 ## Индексация при старте
 

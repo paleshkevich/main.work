@@ -39,6 +39,7 @@ import requests
 import retrieval
 from fastapi import APIRouter, HTTPException, Request, Response
 from fastapi.responses import PlainTextResponse
+from llm_utils import is_context_overflow
 from models import (
     AskRequest,
     AskResponse,
@@ -50,7 +51,13 @@ from models import (
     SearchResultItem,
 )
 from retrieval import SearchResult
-from settings import Settings, load_settings
+from retrieval.condense import condense_question
+from settings import (
+    DEFAULT_MAX_PROMPT_CHARS,
+    DEFAULT_QUESTION_MAX_CHARS,
+    Settings,
+    load_settings,
+)
 from vector_db import indexer
 
 router = APIRouter()
@@ -175,25 +182,65 @@ def _retrieval_search(query: str, limit: int) -> SearchResult:
 
 @router.post("/search", response_model=SearchResponse)
 def search_endpoint(body: SearchRequest) -> SearchResponse:
-    """Векторный поиск: top-k чанков с content, metadata и score."""
-    result = _retrieval_search(body.query, body.limit)
+    """Векторный поиск: top-k чанков с content, metadata и score.
+
+    Длинный вход сжимается `condense_question` до `rewrite.question_max_chars`
+    (ToDo-23, ADR-017) — формат-агностично, без LLM.
+    """
+    result = _retrieval_search(_condense(body.query), body.limit)
     return [
         SearchResultItem(content=f.text, metadata=f.metadata, score=f.score)
         for f in result.found
     ]
 
 
-def _generate_answer(s: Settings, context: str, question: str) -> str:
-    """Генерация ответа: OpenAI-совместимый POST {llm.base_url}/chat/completions.
+def _condense(query: str, max_chars: int | None = None) -> str:
+    """Сжать длинный вход вопроса до бюджета LLM (ToDo-23, ADR-017).
 
-    Адрес подставляется проверяющими через LLM_BASE_URL и не обязан быть
-    нативной Ollama, поэтому endpoint — /chat/completions, а не /api/generate
-    (ADR-011, ToDo-05). temperature=0 и seed=1 — воспроизводимость; max_tokens —
-    из config.yaml (llm.max_tokens). `think: false` — расширение Ollama для
-    отключения reasoning у qwen3; строгие OpenAI-совместимые серверы игнорируют
-    неизвестные поля. Ошибки сети/HTTP -> HTTP 502; ответ без choices или с
-    пустым content -> HTTP 502. Reasoning-блоки <think>...</think> вырезаются.
+    Бюджет `rewrite.question_max_chars` из Settings; в тестах, где Settings
+    подменён стабом без секции rewrite, берётся дефолт.
     """
+    if max_chars is None:
+        rewrite = getattr(load_settings(), "rewrite", None)
+        max_chars = getattr(rewrite, "question_max_chars", DEFAULT_QUESTION_MAX_CHARS)
+    return condense_question(query, max_chars)
+
+
+# Минимальный остаток бюджета промпта под контекст (символы): даже при
+# крошечном llm.max_prompt_chars хотя бы один короткий чанк должен поместиться.
+_MIN_CONTEXT_CHARS = 500
+
+
+def _build_context(found: List, max_prompt_chars: int, question: str) -> str:
+    """Собрать контекст из найденных чанков в пределах бюджета промпта.
+
+    Бюджет `max_prompt_chars` (символы) покрывает system-промпт, вопрос и
+    контекст. Чанки идут в порядке релевантности; дальние отбрасываются
+    первыми, первый при необходимости усекается (ToDo-23, ADR-017).
+    """
+    overhead = len(SYSTEM_PROMPT) + len(question) + 64  # служебные строки промпта
+    budget = max(_MIN_CONTEXT_CHARS, max_prompt_chars - overhead)
+    blocks: List[str] = []
+    used = 0
+    sep = "\n\n---\n\n"
+    for f in found:
+        block = f"[{f.metadata.get('path', '')} | {f.metadata.get('header', '')}]\n{f.text}"
+        add = len(block) + (len(sep) if blocks else 0)
+        if used + add <= budget:
+            blocks.append(block)
+            used += add
+            continue
+        if not blocks:
+            # первый чанк длиннее бюджета — усечь его текст
+            header_line = f"[{f.metadata.get('path', '')} | {f.metadata.get('header', '')}]\n"
+            room = max(0, budget - len(header_line))
+            blocks.append(header_line + f.text[:room])
+        break
+    return sep.join(blocks)
+
+
+def _call_llm(s: Settings, context: str, question: str):
+    """Один вызов chat/completions; возвращает распарсенный JSON ответа."""
     body = {
         "model": s.llm.model,
         "messages": [
@@ -208,12 +255,47 @@ def _generate_answer(s: Settings, context: str, question: str) -> str:
         # OpenAI-совместимые серверы игнорируют неизвестные поля.
         "think": False,
     }
-    try:
-        response = requests.post(s.llm.chat_url, json=body, timeout=LLM_TIMEOUT)
-        response.raise_for_status()
-        data = response.json()
-    except requests.exceptions.RequestException as exc:
-        _raise_unavailable(exc, "LLM")
+    response = requests.post(s.llm.chat_url, json=body, timeout=LLM_TIMEOUT)
+    response.raise_for_status()
+    return response.json()
+
+
+def _generate_answer(s: Settings, context: str, question: str) -> str:
+    """Генерация ответа: OpenAI-совместимый POST {llm.base_url}/chat/completions.
+
+    Адрес подставляется проверяющими через LLM_BASE_URL и не обязан быть
+    нативной Ollama, поэтому endpoint — /chat/completions, а не /api/generate
+    (ADR-011, ToDo-05). temperature=0 и seed=1 — воспроизводимость; max_tokens —
+    из config.yaml (llm.max_tokens). `think: false` — расширение Ollama для
+    отключения reasoning у qwen3; строгие OpenAI-совместимые серверы игнорируют
+    неизвестные поля. Ошибки сети/HTTP -> HTTP 502; ответ без choices или с
+    пустым content -> HTTP 502. Reasoning-блоки <think>...</think> вырезаются.
+
+    ToDo-23 (ADR-017): при `400 exceed_context_size` — повтор с более сильным
+    сжатием входа (контекст вдвое + вопрос 300, затем контекст вчетверо +
+    вопрос 150); если не помогло — HTTP 413 «Запрос слишком длинный для
+    модели» (не 502).
+    """
+    attempts = [
+        (context, question),
+        (context[: max(1, len(context) // 2)], question[:300]),
+        (context[: max(1, len(context) // 4)], question[:150]),
+    ]
+    last_overflow: Exception | None = None
+    data = None
+    for ctx, q in attempts:
+        try:
+            data = _call_llm(s, ctx, q)
+            break
+        except requests.exceptions.RequestException as exc:
+            if not is_context_overflow(exc):
+                _raise_unavailable(exc, "LLM")
+            last_overflow = exc
+    if data is None:
+        raise HTTPException(
+            status_code=413,
+            detail="Запрос слишком длинный для модели",
+        ) from last_overflow
     try:
         content = data["choices"][0]["message"]["content"]
     except (KeyError, IndexError, TypeError):
@@ -270,18 +352,20 @@ def _ask_core(query: str, limit: int = 8) -> Tuple[str, SearchResult]:
             "или env LLM_MODEL)",
         )
 
-    result = _retrieval_search(query, limit)
+    result = _retrieval_search(_condense(query), limit)
     if not result.found:
         # Пустой результат поиска — не ошибка запроса: отказ-фраза ТЗ без
         # генерации (LLM не вызывается вовсе). Отказ тоже пишем в журнал.
         answer = NO_ANSWER
         _log_ask(query, answer, result)
         return answer, SearchResult(found=[], queries=result.queries)
-    context = "\n\n---\n\n".join(
-        f"[{f.metadata.get('path', '')} | {f.metadata.get('header', '')}]\n{f.text}"
-        for f in result.found
-    )
-    answer = _generate_answer(s, context, query)
+    # ToDo-23 (ADR-017): длинный вопрос сжимается один раз и уходит во все
+    # LLM-вызовы (поиск выше, генерация ниже); в журнал пишется полный
+    # исходный question (контракт eval/run.py) и фактически ушедшие queries.
+    condensed = _condense(query)
+    max_prompt = getattr(s.llm, "max_prompt_chars", DEFAULT_MAX_PROMPT_CHARS)
+    context = _build_context(result.found, max_prompt, condensed)
+    answer = _generate_answer(s, context, condensed)
     if _REFUSAL_RE.match(answer):
         answer = NO_ANSWER
     _log_ask(query, answer, result)

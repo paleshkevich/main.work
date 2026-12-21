@@ -6,6 +6,7 @@ llm:
   base_url: http://host.docker.internal:11434/v1   # OpenAI-совместимый API генерации
   model: qwen3:8b                                  # генеративная модель для /api/ask; переопределяется env LLM_MODEL
   max_tokens: 2048                                 # задел под ToDo-05 (используется там)
+  max_prompt_chars: 16000                          # бюджет промпта генерации, символы (~4 тыс. токенов); ToDo-23, ADR-017
 ollama:
   host: host.docker.internal:11434                 # Ollama на хост-машине, вне Docker (ADR-003)
   model: bge-m3:latest                             # эмбеддинги, 1024; dense-only (ToDo-13/09)
@@ -20,6 +21,7 @@ logs:
   path: /app/logs/queries.jsonl                    # журнал запросов (ТЗ: logs/queries.jsonl), ToDo-07
 rewrite:
   threshold_chars: 2000                            # порог query rewriting, ToDo-13/03; длиннее — LLM извлекает запрос
+  question_max_chars: 1500                         # бюджет сжатого вопроса перед LLM/эмбеддингом (condense, ToDo-23, ADR-017)
 crag:
   threshold: 0.75                                  # порог Cosine score top-1 (round1=dense), триггер 2-го раунда; ToDo-13/07, ToDo-18/01
   top_k: 12                                         # top_k 2-го раунда (короткие запросы), ToDo-13/07; калибровка ToDo-20: замер {8,12,16} — финал 12 (эталон 20: 96/74/6224)

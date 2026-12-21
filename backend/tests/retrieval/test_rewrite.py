@@ -17,6 +17,7 @@ import sys
 from types import SimpleNamespace
 
 import pytest
+import requests as requests_lib
 
 BACKEND_DIR = os.path.dirname(
     os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -99,6 +100,81 @@ def test_threshold_chars_config_file_missing_raises_config_error(monkeypatch):
 
     with pytest.raises(settings_module.ConfigError):
         rewrite_module.threshold_chars()
+
+
+def test_question_max_chars_read_from_config(monkeypatch, tmp_path):
+    """rewrite.question_max_chars из config.yaml (ToDo-23)."""
+    config = tmp_path / "config.yaml"
+    config.write_text(
+        VALID_CONFIG + "rewrite:\n  threshold_chars: 500\n  question_max_chars: 700\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(settings_module, "CONFIG_PATH", str(config))
+    settings_module.reset_settings_cache()
+
+    assert rewrite_module.question_max_chars() == 700
+
+
+def test_question_max_chars_default(monkeypatch, tmp_path):
+    config = tmp_path / "config.yaml"
+    config.write_text(VALID_CONFIG, encoding="utf-8")
+    monkeypatch.setattr(settings_module, "CONFIG_PATH", str(config))
+    settings_module.reset_settings_cache()
+
+    assert (
+        rewrite_module.question_max_chars()
+        == settings_module.DEFAULT_QUESTION_MAX_CHARS
+    )
+
+
+def test_question_max_chars_invalid_raises(monkeypatch, tmp_path):
+    config = tmp_path / "config.yaml"
+    config.write_text(VALID_CONFIG + "rewrite:\n  question_max_chars: 0\n", encoding="utf-8")
+    monkeypatch.setattr(settings_module, "CONFIG_PATH", str(config))
+    settings_module.reset_settings_cache()
+
+    with pytest.raises(settings_module.ConfigError):
+        rewrite_module.question_max_chars()
+
+
+def test_extract_query_condenses_long_text_before_llm(monkeypatch, valid_config_path):
+    """Длинный вход сжимается condense_question до rewrite.question_max_chars
+    перед отправкой в LLM (ToDo-23, ADR-017)."""
+    captured = {}
+
+    def fake_post(url, json=None, timeout=None, **kw):
+        captured["content"] = json["messages"][0]["content"]
+        return SimpleNamespace(
+            raise_for_status=lambda: None,
+            json=lambda: {"choices": [{"message": {"content": "краткий запрос"}}]},
+        )
+
+    monkeypatch.setattr(rewrite_module.requests_lib, "post", fake_post)
+    long_text = "Сколько ночей отработано?\n\n" + "строка данных " * 2000
+    assert rewrite_module.extract_query(long_text) == "краткий запрос"
+    assert len(captured["content"]) < 3000  # сжато до бюджета (промпт + <=1500)
+
+
+def test_extract_query_retries_on_context_overflow(monkeypatch, valid_config_path):
+    """HTTP 400 exceed_context_size -> повтор с более сильным сжатием."""
+    calls = []
+    response = SimpleNamespace(
+        raise_for_status=lambda: None,
+        json=lambda: {"choices": [{"message": {"content": "запрос"}}]},
+    )
+
+    def overflow_post(url, json=None, timeout=None, **kw):
+        calls.append(json["messages"][0]["content"])
+        if len(calls) == 1:
+            err_resp = SimpleNamespace(status_code=400, text="exceed_context_size")
+            raise requests_lib.exceptions.HTTPError("400", response=err_resp)
+        return response
+
+    monkeypatch.setattr(rewrite_module.requests_lib, "post", overflow_post)
+    long_text = "Сколько " + "данные " * 5000 + "?"
+    assert rewrite_module.extract_query(long_text) == "запрос"
+    assert len(calls) == 2
+    assert len(calls[1]) < len(calls[0])  # повтор сильнее сжат
 
 
 # --- extract_query: граничный случай пустого ответа LLM --------------------------

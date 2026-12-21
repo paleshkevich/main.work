@@ -63,6 +63,10 @@
   - Актуализация кода (ToDo-21/A, 21.12.2026): семантика `limit` — «число чанков в промпт» для всех режимов (dense/hybrid/crag). В `crag.search` добавлен `crag_context_chunks(limit)` — `crag.context_chunks` из `backend/config.yaml` (в `config.yaml` задано `12` под `top_k=12`; при дефолте `limit=8` — 85/74/2896, потеряны Q9/Q11/Q20), дефолт = `limit`; round2 возвращает пул `crag.top_k` кандидатов, `SearchResult.found` усекается до `crag_context_chunks(limit)`. `SearchRequest.limit` default 5 → 8 — выравнивание дефолтов `/api/ask` с `/ask` (`ge=1, le=50` сохранён). Перезамер `crag-context-chunks` (21.12.2026): 96/74/8.4/4024, дельта 0 к `crag.json`; `crag.top_k=12` + `crag.context_chunks=12` — финальная конфигурация crag.
   - Ссылка: `.ai/adr/ADR-016-crag-поверх-hybrid.md`
 
+- **Обработка длинных входов: format-agnostic `condense` + бюджет контекста LLM** (ADR-017)
+  - Причина: Q26 (42k символов: вопрос + CSV-дневник) ронял запрос в 502 — `expand_query` / `extract_query` / `_generate_answer` получали весь текст и не влезали в контекст `qwen3:8b` (16 384 токена). Решение: `retrieval/condense.py` (`condense_question`) оставляет только фрагменты-вопросы (формат вложения — CSV/JSON/бинарный хвост — не парсится); бюджеты `rewrite.question_max_chars: 1500` и `llm.max_prompt_chars: 16000` в `backend/config.yaml`; `_ask_core` сжимает вопрос один раз для поиска и генерации; на `400 exceed_context_size` — повтор с более сильным сжатием (после исчерпания — 413, не 502); сбой `expand_query` деградирует к round1. Журнал: `question` — полный исходник (контракт eval), `queries` — сжатые. Замер `crag-condense`: 100/78/9.1/4222, Q26 `ok=true` («205 ночей»), деградаций нет. Map-reduce по вложению не делаем; `OLLAMA_CONTEXT_LENGTH` не поднимаем.
+  - Ссылка: `.ai/adr/ADR-017-обработка-длинных-входов.md`
+
 ### 2. Технические решения
 - **Локальный запуск Ollama**
   - Причина: Исключение зависимости от облачных сервисов и обеспечение низкой задержки.

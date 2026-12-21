@@ -70,7 +70,12 @@ OLLAMA_CONTEXT_LENGTH=16384 ollama serve
 пересобирается). Неизвестное значение валит старт backend с понятной ошибкой
 (`ConfigError`). Текущий режим видно в `GET /api/health` (поле `search_mode`)
 и в логе backend при старте (`SEARCH_MODE=...`). По замерам ТЗ лучший —
-`crag` (96/74), `dense`/`hybrid` оставлены как опции (см. `REPORT.md`).
+`crag` (100/78 после ToDo-23/24), `dense`/`hybrid` оставлены как опции
+(см. `REPORT.md`). Длинные вопросы с вложением (CSV/JSON/бинарный хвост)
+сжимаются до LLM-вызовов: `condense_question` + бюджеты
+`rewrite.question_max_chars` / `llm.max_prompt_chars` (ADR-017, ToDo-23);
+`400 exceed_context_size` → повтор с более сильным сжатием, после исчерпания
+— 413.
 
 ## Запуск
 
@@ -159,7 +164,7 @@ CI (GitHub Actions, `.github/workflows/ci.yml`) на каждый push/PR зап
 
 ## Соблюдение ADR
 
-Система следует ADR-001…ADR-016 (`.ai/adr/`, сводка в `DECISIONS.md`): локальная
+Система следует ADR-001…ADR-017 (`.ai/adr/`, сводка в `DECISIONS.md`): локальная
 работа без облачных сервисов (ADR-001), Qdrant как единственное векторное
 хранилище (ADR-002), Ollama на хосте через `host.docker.internal` (ADR-003),
 nginx: `/` → frontend, `/api` → backend (ADR-004), поток данных через backend
@@ -167,4 +172,5 @@ nginx: `/` → frontend, `/api` → backend (ADR-004), поток данных �
 (ADR-011), контракт `POST /ask` и журнал (ADR-012), автозапуск индексации
 (ADR-013), фронтенд только через `/api` (ADR-010), вариант поиска через env
 `SEARCH_MODE` (ADR-015), каскад crag поверх hybrid — оба варианта не помогли,
-тема закрыта (ADR-016).
+тема закрыта (ADR-016), обработка длинных входов — `condense` + бюджеты
+контекста (ADR-017).

@@ -551,3 +551,67 @@ def test_search_sections_cached_with_settings(config_path, monkeypatch):
     second = settings.load_settings()
     assert first is second
     assert second.crag.threshold == 0.5
+
+
+# --- Бюджеты длинного входа (ToDo-23, ADR-017) ---------------------------------
+
+
+def test_llm_max_prompt_chars_parsed(config_path, monkeypatch):
+    clear_llm_env(monkeypatch)
+    write_config(
+        config_path,
+        FULL_CONFIG.replace(
+            "      max_tokens: 2048\n",
+            "      max_tokens: 2048\n      max_prompt_chars: 8000\n",
+        ),
+    )
+    s = settings.load_settings()
+    assert s.llm.max_prompt_chars == 8000
+
+
+def test_llm_max_prompt_chars_default(config_path, monkeypatch):
+    clear_llm_env(monkeypatch)
+    write_config(config_path, FULL_CONFIG)
+    s = settings.load_settings()
+    assert s.llm.max_prompt_chars == settings.DEFAULT_MAX_PROMPT_CHARS
+
+
+def test_llm_max_prompt_chars_invalid_raises(config_path, monkeypatch):
+    clear_llm_env(monkeypatch)
+    write_config(
+        config_path,
+        FULL_CONFIG.replace(
+            "      max_tokens: 2048\n",
+            "      max_tokens: 2048\n      max_prompt_chars: 0\n",
+        ),
+    )
+    with pytest.raises(settings.ConfigError):
+        settings.load_settings()
+
+
+def test_rewrite_question_max_chars_parsed(config_path, monkeypatch):
+    clear_llm_env(monkeypatch)
+    write_config(
+        config_path,
+        FULL_CONFIG
+        + "    rewrite:\n      threshold_chars: 2000\n      question_max_chars: 900\n",
+    )
+    s = settings.load_settings()
+    assert s.rewrite.question_max_chars == 900
+
+
+def test_rewrite_question_max_chars_default(config_path, monkeypatch):
+    clear_llm_env(monkeypatch)
+    write_config(config_path, FULL_CONFIG)
+    s = settings.load_settings()
+    assert s.rewrite.question_max_chars == settings.DEFAULT_QUESTION_MAX_CHARS
+
+
+def test_rewrite_question_max_chars_invalid_raises(config_path, monkeypatch):
+    clear_llm_env(monkeypatch)
+    write_config(
+        config_path,
+        FULL_CONFIG + '    rewrite:\n      question_max_chars: "abc"\n',
+    )
+    with pytest.raises(settings.ConfigError):
+        settings.load_settings()

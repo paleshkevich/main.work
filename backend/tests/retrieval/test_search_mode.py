@@ -83,6 +83,9 @@ def mode_mocks(monkeypatch):
     monkeypatch.setattr(fusion_module, "fuse", fake_fuse)
     monkeypatch.setattr(rewrite_module, "extract_query", fake_extract)
     monkeypatch.setattr(rewrite_module, "threshold_chars", lambda: 10)
+    # ToDo-23: перед extract_query длинный вход сжимается condense_question;
+    # фиксируем малый бюджет, чтобы сжатие не зависело от config.yaml.
+    monkeypatch.setattr(rewrite_module, "question_max_chars", lambda: 40)
     return calls
 
 
@@ -129,11 +132,14 @@ def test_dense_short_query_as_is(monkeypatch, mode_mocks):
 
 
 def test_dense_long_query_rewritten(monkeypatch, mode_mocks):
-    """dense: длинный запрос (> rewrite.threshold_chars) сжимается extract_query."""
+    """dense: длинный запрос (> rewrite.threshold_chars) сжимается
+    `condense_question` до `question_max_chars` и уходит в extract_query."""
     monkeypatch.setenv(SEARCH_MODE_ENV, "dense")
-    long_query = "о" * 50
+    long_query = "о" * 50  # без признаков вопроса -> head+tail, длина <= 40
     retrieval_package.search(long_query)
-    assert mode_mocks["extract"] == [long_query]
+    assert len(mode_mocks["extract"]) == 1
+    assert len(mode_mocks["extract"][0]) <= 40
+    assert mode_mocks["extract"][0] != long_query
     assert mode_mocks["dense"] == [{"query": REWRITTEN, "limit": 5}]
 
 

@@ -42,6 +42,8 @@ DEFAULT_BM25_LIMIT = 50  # кандидатов из BM25-выдачи (hybrid)
 DEFAULT_TOP_N = 8  # чанков в промпт после fusion (hybrid)
 
 DEFAULT_THRESHOLD_CHARS = 2000  # порог query rewriting (символы)
+DEFAULT_QUESTION_MAX_CHARS = 1500  # бюджет сжатого вопроса для LLM (ToDo-23)
+DEFAULT_MAX_PROMPT_CHARS = 16000  # бюджет промпта генерации, символы (ToDo-23)
 
 
 class ConfigError(Exception):
@@ -70,6 +72,7 @@ class LlmSettings:
     base_url: str
     model: str
     max_tokens: int
+    max_prompt_chars: int = DEFAULT_MAX_PROMPT_CHARS
 
     @property
     def chat_url(self) -> str:
@@ -133,9 +136,10 @@ class HybridSettings:
 
 @dataclass
 class RewriteSettings:
-    """Порог query rewriting в символах (ToDo-13/03)."""
+    """Порог query rewriting и бюджет сжатого вопроса (ToDo-13/03, ToDo-23)."""
 
     threshold_chars: int
+    question_max_chars: int = DEFAULT_QUESTION_MAX_CHARS
 
 
 @dataclass
@@ -304,6 +308,12 @@ def _build_settings() -> Settings:
             f"Ключ llm.max_tokens в {CONFIG_PATH} должен быть целым числом, "
             f"получено: {llm_max_tokens_raw!r}"
         )
+    # Бюджет промпта генерации (ToDo-23): опционален, по умолчанию 16000.
+    llm_max_prompt_chars = _opt_int(
+        config.get("llm") if isinstance(config.get("llm"), dict) else {},
+        "max_prompt_chars",
+        DEFAULT_MAX_PROMPT_CHARS,
+    )
 
     qdrant_host = _strip_port(str(_require(config, "qdrant", "host")))
     qdrant_port_raw = _require(config, "qdrant", "port")
@@ -366,8 +376,12 @@ def _build_settings() -> Settings:
         rewrite_threshold = _opt_int(
             rewrite_node, "threshold_chars", DEFAULT_THRESHOLD_CHARS
         )
+        rewrite_question_max = _opt_int(
+            rewrite_node, "question_max_chars", DEFAULT_QUESTION_MAX_CHARS
+        )
     else:
         rewrite_threshold = DEFAULT_THRESHOLD_CHARS
+        rewrite_question_max = DEFAULT_QUESTION_MAX_CHARS
 
     return Settings(
         ollama=OllamaSettings(host=ollama_host, model=ollama_model),
@@ -375,6 +389,7 @@ def _build_settings() -> Settings:
             base_url=llm_base_url,
             model=llm_model,
             max_tokens=llm_max_tokens,
+            max_prompt_chars=llm_max_prompt_chars,
         ),
         qdrant=QdrantSettings(
             host=qdrant_host,
@@ -391,7 +406,10 @@ def _build_settings() -> Settings:
         hybrid=HybridSettings(
             dense_limit=hybrid_dense, bm25_limit=hybrid_bm25, top_n=hybrid_top_n
         ),
-        rewrite=RewriteSettings(threshold_chars=rewrite_threshold),
+        rewrite=RewriteSettings(
+            threshold_chars=rewrite_threshold,
+            question_max_chars=rewrite_question_max,
+        ),
     )
 
 

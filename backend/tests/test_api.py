@@ -839,16 +839,25 @@ def test_ask_plain_chatml_im_markers_stripped(client, ollama, search_mock, monke
     assert api.json()["answer"] == "Готовый ответ"
 
 
-def test_ask_plain_accepts_long_body(client, ollama, search_mock):
-    """Длинное тело (письмо >16k токенов) принимается целиком, без обрезки."""
+def test_ask_plain_accepts_long_body(client, ollama, search_mock, log_file):
+    """Длинное тело (письмо >16k токенов) принимается целиком, без обрезки
+    на входе; в поиск и генерацию уходит сжатая форма (ToDo-23, ADR-017):
+    вопрос с CSV/дневниковым хвостом не пробивает контекст LLM."""
     search_mock.found = make_found(1)
     question = "вопрос " + "х" * 100_000
     response = _plain_post(client, question)
     assert response.status_code == 200
     assert response.text.startswith("Мок-ответ модели")
+    # поиск получил сжатую форму (<= rewrite.question_max_chars), не 100k
+    assert len(search_mock.calls[0]["query"]) <= 1500
     chat_calls = [c for c in ollama.calls if c["url"].endswith("/chat/completions")]
-    # весь вопрос дошёл до LLM: тело прочитано полностью, не обрезано
-    assert question in chat_calls[0]["json"]["messages"][1]["content"]
+    user_content = chat_calls[0]["json"]["messages"][1]["content"]
+    assert question not in user_content  # весь вход в LLM не уходит
+    assert len(user_content) <= 16000  # бюджет промпта сохранён
+    # в журнал пишется полный исходный вопрос (контракт eval)
+    entries = _log_entries(log_file)
+    assert entries[0]["question"] == question
+    assert len(entries[0]["queries"]) == 1 and len(entries[0]["queries"][0]) <= 1500
 
 
 def test_ask_plain_and_api_same_answer(client, ollama, search_mock):
@@ -999,6 +1008,117 @@ def test_unexpected_error_gives_500_json_without_traceback(
     # трейсбек уходит в лог (stdout), а не клиенту
     captured = capsys.readouterr()
     assert "непредвиденная ошибка" in captured.out or "непредвиденная ошибка" in captured.err
+
+
+# --- ToDo-23 (ADR-017): длинный вход и 400 exceed_context_size -------------------
+
+
+def _overflow_post(calls=None):
+    """Мок requests.post: LLM отвечает 400 exceed_context_size на первый вызов
+    (если calls), затем нормальным ответом."""
+    calls = calls if calls is not None else []
+
+    def post(url, json=None, timeout=None, **kw):
+        calls.append(json)
+        if len(calls) == 1:
+            err_resp = SimpleNamespace(
+                status_code=400,
+                text='{"error":{"message":"request exceeds the available context size"}}',
+            )
+            raise requests_lib.exceptions.HTTPError("400", response=err_resp)
+        return FakeResponse({"choices": [{"message": {"content": "Мок-ответ модели"}}]})
+
+    return post
+
+
+def test_ask_long_question_condensed_before_llm(client, ollama, search_mock, monkeypatch):
+    """Длинный вопрос с хвостом сжимается до бюджета: в промпт LLM идёт
+    сжатая форма (не весь вход), 200 (ToDo-23)."""
+    search_mock.found = make_found(1)
+    question = (
+        "Сколько ночей было отработано на Отрезке-3М в 2016 году?\n\n"
+        + "строка дневника погоды\n" * 5000
+    )
+    response = client.post("/api/ask", json={"query": question})
+    assert response.status_code == 200
+    # поиск получил сжатый запрос (первый абзац-вопрос), не 110k
+    sent = search_mock.calls[0]["query"]
+    assert sent.startswith("Сколько ночей было отработано")
+    assert len(sent) <= 1500
+    assert "дневника" not in sent
+    chat_calls = [c for c in ollama.calls if c["url"].endswith("/chat/completions")]
+    user_content = chat_calls[0]["json"]["messages"][1]["content"]
+    assert question not in user_content
+    assert len(user_content) <= 16000
+
+
+def test_ask_plain_long_question_logs_full_question(
+    client, ollama, search_mock, monkeypatch, log_file
+):
+    """Журнал: question — полный исходный текст, queries — сжатый (ToDo-23)."""
+    search_mock.found = make_found(1)
+    question = "Сколько ночей отработано?\n\n" + "данные " * 5000
+    response = _plain_post(client, question)
+    assert response.status_code == 200
+    entries = _log_entries(log_file)
+    assert entries[0]["question"] == question  # полный исходник (контракт eval)
+    assert len(entries[0]["queries"][0]) <= 1500  # фактически ушедший запрос
+
+
+def test_ask_retries_on_context_overflow_retry_succeeds(
+    client, ollama, search_mock, monkeypatch
+):
+    """LLM 400 exceed_context_size -> повтор с более сильным сжатием -> 200."""
+    search_mock.found = make_found(1)
+    calls = []
+    monkeypatch.setattr(routes_module.requests, "post", _overflow_post(calls))
+    response = client.post("/api/ask", json={"query": "вопрос"})
+    assert response.status_code == 200
+    assert len(calls) >= 2  # первый 400, второй успех
+    assert len(calls[1]["messages"][1]["content"]) <= len(calls[0]["messages"][1]["content"])
+
+
+def test_ask_context_overflow_all_attempts_413(client, ollama, search_mock, monkeypatch):
+    """Если все попытки 400 exceed_context_size -> 413 (не 502)."""
+    search_mock.found = make_found(1)
+
+    def always_overflow(url, json=None, timeout=None, **kw):
+        err_resp = SimpleNamespace(status_code=400, text="exceed_context_size")
+        raise requests_lib.exceptions.HTTPError("400", response=err_resp)
+
+    monkeypatch.setattr(routes_module.requests, "post", always_overflow)
+    response = client.post("/api/ask", json={"query": "вопрос"})
+    assert response.status_code == 413
+    assert "длинный" in response.json()["detail"].lower()
+
+
+def test_ask_plain_context_overflow_all_attempts_413_plain_text(
+    client, ollama, search_mock, monkeypatch
+):
+    """/ask: исчерпание попыток 400 -> 413 text/plain (контракт ADR-012)."""
+    search_mock.found = make_found(1)
+
+    def always_overflow(url, json=None, timeout=None, **kw):
+        err_resp = SimpleNamespace(status_code=400, text="exceed_context_size")
+        raise requests_lib.exceptions.HTTPError("400", response=err_resp)
+
+    monkeypatch.setattr(routes_module.requests, "post", always_overflow)
+    response = _plain_post(client, "вопрос")
+    assert response.status_code == 413
+    assert response.headers["content-type"].startswith("text/plain")
+
+
+def test_ask_other_400_still_502(client, ollama, search_mock, monkeypatch):
+    """400 без признака превышения контекста (например, model not found) -> 502,
+    как раньше: фоллбэк только для exceed_context_size."""
+    search_mock.found = make_found(1)
+
+    def bad_post(url, json=None, timeout=None, **kw):
+        return FakeResponse({"error": "model not found"}, status=400)
+
+    monkeypatch.setattr(routes_module.requests, "post", bad_post)
+    response = client.post("/api/ask", json={"query": "вопрос"})
+    assert response.status_code == 502
 
 
 # --- Контракты в /openapi.json ----------------------------------------------------

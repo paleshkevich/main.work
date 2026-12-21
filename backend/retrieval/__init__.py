@@ -71,7 +71,11 @@ def _maybe_rewrite(query: str) -> str:
     from .rewrite import extract_query, threshold_chars
 
     if len(query) > threshold_chars():
-        return extract_query(query)
+        from .condense import condense_question
+        from .rewrite import question_max_chars
+
+        # ToDo-23 (ADR-017): сжать вход до бюджета LLM (формат-агностично).
+        return extract_query(condense_question(query, question_max_chars()))
     return query
 
 

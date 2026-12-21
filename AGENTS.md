@@ -19,7 +19,7 @@
 - `backend/vector_db/` — логика работы с векторным хранилищем (`indexer.py`)
 - `frontend/` — клиентское приложение на React, сборка Vite (`src/` → `main.jsx`, `App.jsx`, `App.css`, `api.js`; `index.html`, `vite.config.js`, `package.json`, `package-lock.json`, `nginx.conf`, `Dockerfile.frontend`; ADR-010)
 - `.env.example` — переменные docker-compose (ADR-009, ADR-011); `.env` не коммитится
-- `.ai/adr/` — архитектурные решения (ADR-001 — ADR-016, `architecture.md`)
+- `.ai/adr/` — архитектурные решения (ADR-001 — ADR-017, `architecture.md`)
 - `DECISIONS.md` — сводный реестр архитектурных, технических и продуктовых решений
 - Локальные данные (не коммитятся): `docs/` (корпус), `questions.jsonl` (вопросы ТЗ), `logs/` (журнал запросов `logs/queries.jsonl`, ADR-012), `test/`, `todo/`, `eval/` (команда проверки из ТЗ)
 
@@ -57,13 +57,13 @@
 
 ## Правила работы агента
 - Перед внесением архитектурных изменений сверяться с `DECISIONS.md` и файлами в `.ai/adr/`.
-- Все ADR-001 — ADR-016 находятся в статусе «Принято» (ADR-006 заменён ADR-008; ADR-009 дополнен ADR-011).
+- Все ADR-001 — ADR-017 находятся в статусе «Принято» (ADR-006 заменён ADR-008; ADR-009 дополнен ADR-011).
 - Не менять маршрутизацию в `nginx.conf` (`/` → frontend, `/api` → backend) без обновления `ADR-004`; контрактный `POST /ask` в nginx не маршрутизируется (ADR-012).
 - Следить за консистентностью расположения `config.yaml` (в ADR-005 зафиксирован путь `backend/config.yaml`).
 - Замеры из `eval/` не редактировать вручную; варианты поиска сравнивать только через `python eval/run.py` (ТЗ: минимум 4 варианта, включая один неудачный).
 
 ## Definition of Done (перед завершением задачи)
-1. Код не нарушает требования локальности и ограничения из ADR-001 — ADR-016.
+1. Код не нарушает требования локальности и ограничения из ADR-001 — ADR-017.
 2. Конфигурации, порты и пути монтирования (`${MD_HOST_PATH:-./docs}:/data/docs:ro`, `qdrant:6333`, `host.docker.internal:11434`, env `LLM_BASE_URL`/`LLM_MODEL`) не сломаны; порты публикуются только на `127.0.0.1` (ADR-003, ToDo-10).
 3. При изменении архитектуры или добавлении новых компонентов создан или обновлён соответствующий ADR в `.ai/adr/` и запись в `DECISIONS.md`.
 4. Backend-правки: `python -m pytest backend/tests -v` зелёные (после `pip install -r backend/requirements-dev.txt`).

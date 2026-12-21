@@ -37,6 +37,7 @@ top-1 = 0.7979, медиана 0.8161; порог 0.75 ниже p10 (0.5654) -> 
 """
 
 import requests as requests_lib
+from llm_utils import is_context_overflow
 from settings import (
     DEFAULT_CRAG_THRESHOLD,  # noqa: F401  # переэкспорт для тестов (ToDo-22)
     DEFAULT_CRAG_TOP_K,  # noqa: F401  # переэкспорт для тестов (ToDo-22)
@@ -93,19 +94,13 @@ def crag_context_chunks(limit: int) -> int:
     return val if val and val > 0 else limit
 
 
-def expand_query(query: str) -> str:
-    """Расширить поисковый запрос синонимами (LLM, второй раунд crag).
-
-    LLM-вызов через тот же OpenAI-совместимый API, что и генерация ответа
-    (llm.chat_url из Settings, ADR-011): temperature=0, seed=1 —
-    воспроизводимость; `think: false` — расширение Ollama против
-    reasoning-блоков qwen3 (не-Ollama серверы поле игнорируют).
-    """
+def _call_expand(content: str) -> str:
+    """Один LLM-вызов расширения по готовому тексту запроса."""
     s = load_settings()
     body = {
         "model": s.llm.model,
         "messages": [
-            {"role": "user", "content": EXPAND_PROMPT + "\n\nЗапрос: " + query},
+            {"role": "user", "content": EXPAND_PROMPT + "\n\nЗапрос: " + content},
         ],
         "stream": False,
         "temperature": 0,
@@ -125,6 +120,36 @@ def expand_query(query: str) -> str:
     # Reasoning-блоки (блок в угловых скобках think) и ChatML-маркеры
     # отрезаются, как в rewrite.py.
     return _THINK_RE.sub("", _IM_TOKEN_RE.sub("", content)).strip()
+
+
+def expand_query(query: str) -> str:
+    """Расширить поисковый запрос синонимами (LLM, второй раунд crag).
+
+    Перед LLM-вызовом запрос сжимается `condense_question` до
+    `rewrite.question_max_chars` (ToDo-23, ADR-017) — длинный вход с
+    CSV/JSON/бинарным вложением не должен превышать контекст модели. При
+    `400 exceed_context_size` — повтор с более сильным сжатием.
+
+    LLM-вызов через тот же OpenAI-совместимый API, что и генерация ответа
+    (llm.chat_url из Settings, ADR-011): temperature=0, seed=1 —
+    воспроизводимость; `think: false` — расширение Ollama против
+    reasoning-блоков qwen3 (не-Ollama серверы поле игнорируют).
+    """
+    from .condense import condense_question
+    from .rewrite import question_max_chars
+
+    max_chars = question_max_chars()
+    attempts = [max_chars, max(1, max_chars // 2), 200]
+    last_overflow = None
+    for budget in attempts:
+        content = condense_question(query, budget)
+        try:
+            return _call_expand(content)
+        except requests_lib.exceptions.RequestException as exc:
+            if not is_context_overflow(exc):
+                raise
+            last_overflow = exc
+    raise last_overflow
 
 
 def search(query: str, limit: int = 8) -> SearchResult:
@@ -170,7 +195,13 @@ def search(query: str, limit: int = 8) -> SearchResult:
     ):
         return first
     if len(query) > threshold_chars():
-        expanded = expand_query(query)
+        # ToDo-23 (ADR-017): сбой LLM-расширения (сеть/HTTP/пустой ответ) не
+        # роняет запрос — деградируем к результату round1 (как при пустом
+        # second), вместо 502/500.
+        try:
+            expanded = expand_query(query)
+        except (requests_lib.exceptions.RequestException, ValueError):
+            return first
         second = _dense_search(expanded, limit=crag_top_k())
         if not second.found:
             return first

@@ -20,6 +20,7 @@ ADR-011, env LLM_BASE_URL/LLM_MODEL) извлекает краткий поис�
 import re
 
 import requests as requests_lib
+from llm_utils import is_context_overflow
 from settings import load_settings
 
 # Дефолт порога импортируется из settings.py (ToDo-22): единственное место
@@ -54,19 +55,22 @@ def threshold_chars() -> int:
     return load_settings().rewrite.threshold_chars
 
 
-def extract_query(long_text: str) -> str:
-    """Извлечь краткий поисковый запрос из длинного письма (ToDo-13/03).
+def question_max_chars() -> int:
+    """Бюджет сжатого вопроса (символы) из `rewrite.question_max_chars` (ToDo-23).
 
-    LLM-вызов через тот же OpenAI-совместимый API, что и генерация ответа
-    (llm.chat_url из Settings, ADR-011): temperature=0, seed=1 —
-    воспроизводимость; `think: false` — расширение Ollama против
-    reasoning-блоков qwen3 (не-Ollama серверы поле игнорируют).
+    Тонкий делегат к Settings; секция/ключ отсутствует -> дефолт 1500,
+    некорректное значение -> ConfigError (ToDo-22).
     """
+    return load_settings().rewrite.question_max_chars
+
+
+def _call_extract(content: str) -> str:
+    """Один LLM-вызов извлечения запроса по готовому тексту письма."""
     s = load_settings()
     body = {
         "model": s.llm.model,
         "messages": [
-            {"role": "user", "content": EXTRACT_PROMPT + long_text},
+            {"role": "user", "content": EXTRACT_PROMPT + content},
         ],
         "stream": False,
         "temperature": 0,
@@ -85,6 +89,36 @@ def extract_query(long_text: str) -> str:
         raise ValueError("LLM вернула некорректный ответ на извлечение запроса")
     # Reasoning-блоки (<think>...</think>) и ChatML-маркеры отрезаются, как в routes.py.
     return _THINK_RE.sub("", _IM_TOKEN_RE.sub("", content)).strip()
+
+
+def extract_query(long_text: str) -> str:
+    """Извлечь краткий поисковый запрос из длинного письма (ToDo-13/03).
+
+    Перед отправкой в LLM текст сжимается `condense_question` до
+    `rewrite.question_max_chars` (ToDo-23, ADR-017): длинное письмо с
+    CSV/JSON/бинарным вложением не должно превышать контекст модели. При
+    `400 exceed_context_size` — повтор с более сильным сжатием (половина
+    бюджета, затем 200 символов).
+
+    LLM-вызов через тот же OpenAI-совместимый API, что и генерация ответа
+    (llm.chat_url из Settings, ADR-011): temperature=0, seed=1 —
+    воспроизводимость; `think: false` — расширение Ollama против
+    reasoning-блоков qwen3 (не-Ollama серверы поле игнорируют).
+    """
+    from .condense import condense_question
+
+    max_chars = question_max_chars()
+    attempts = [max_chars, max(1, max_chars // 2), 200]
+    last_overflow = None
+    for budget in attempts:
+        content = condense_question(long_text, budget)
+        try:
+            return _call_extract(content)
+        except requests_lib.exceptions.RequestException as exc:
+            if not is_context_overflow(exc):
+                raise
+            last_overflow = exc
+    raise last_overflow
 
 
 def rewrite(text: str) -> str:
