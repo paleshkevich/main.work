@@ -25,7 +25,7 @@
 | bge-m3-dense | модель эмбеддингов nomic 768d → bge-m3 1024d (`backend/config.yaml`); dense top-8, прогон 19.12.2026 | 85 | 74 | 8.4 | 2873 | **Помог**: correct +43 к simple (38), search +48; база для crag/hybrid |
 | hybrid | dense (bge-m3 1024d) + BM25 (Qdrant payload TEXT index по `content`) + RRF-слияние (k=60 — серверный дефолт Qdrant): `ensure_payload_index` + `search_hybrid` (`backend/vector_db/indexer.py`), `fusion.fuse` (`backend/retrieval/fusion.py`), секция `hybrid` в `backend/config.yaml` (dense_limit 50 / bm25_limit 50 / top_n 8); эмбеддинги bge-m3 1024d, прогон 19.12.2026 | 85 | 74 | 7.8 | 2862 | **Не помог / ухудшил**: correct −11 к crag (96; потеряны Q9, Q11, Q20 — их возвращает только 2-й dense-раунд crag), search 74 — без изменений (0, BM25 не добавил grep-выигрышных вопросов сверх bge-m3-dense). RRF-выдача даёт более короткий/иной контекст, чем 2-й dense-раунд crag: выигрыш только в цене (tokens −3362, seconds −1.7 к crag). Влит в `improve.search` (ToDo-15) как опция `SEARCH_MODE=hybrid`, по умолчанию не используется — crag остаётся лучшим |
 | rerank | — | не выполнялся | | | | **Закрыт — не выполнялся, ограничение ресурсов** (ToDo-13/06): код остался только в ветке `rerank`, в основную не мержится; cross-encoder реранкер не добавлялся |
-| crag | двухраундовый dense по порогу уверенности top-1: score top-1 < `crag.threshold` 0.75 → 2-й раунд — длинный запрос LLM расширяет синонимами, короткий ищется с top_k 20 (`backend/retrieval/crag.py`, секция `crag` в `backend/config.yaml`); эмбеддинги bge-m3 1024d, прогон 19.12.2026 | **96** | **74** | 9.5 | 6224 | **Помог, но дорог**: correct +11 к bge-m3-dense (85; починились Q9, Q11, Q20, деградаций нет) и +58 к simple (38); search 74 — без изменений (2-й раунд не меняет ранжирование, только добирает чанки). Цена: tokens +3351 к bge-m3-dense (2-й dense-раунд на вопросах с низким score top-1), seconds +1.1. Q26 — 502 на LLM-расширении (см. раздел 3); в журнале `queries` — один запрос: расширение не сработало ни на одном отвеченном вопросе (короткие идут с тем же запросом по контракту) |
+| crag | двухраундовый dense по порогу уверенности top-1: score top-1 < `crag.threshold` 0.75 → 2-й раунд — round2 = `dense.search` (Cosine, единая шкала `Found.score` с round1, ToDo-19/ADR-016 — не fusion): длинный запрос LLM расширяет синонимами, короткий ищется с top_k 20 (`backend/retrieval/crag.py`, секция `crag` в `backend/config.yaml`); эмбеддинги bge-m3 1024d, прогон 19.12.2026 | **96** | **74** | 9.5 | 6224 | **Помог, но дорог**: correct +11 к bge-m3-dense (85; починились Q9, Q11, Q20, деградаций нет) и +58 к simple (38); search 74 — без изменений (2-й раунд не меняет ранжирование, только добирает чанки). Цена: tokens +3351 к bge-m3-dense (2-й dense-раунд на вопросах с низким score top-1), seconds +1.1. Q26 — 502 на LLM-расширении (см. раздел 3); в журнале `queries` — один запрос: расширение не сработало ни на одном отвеченном вопросе (короткие идут с тем же запросом по контракту). Воспроизводимость кода подтверждена ToDo-19: замер `crag-round2-dense` — дельта 0 к эталону |
 | crag-hybrid | каскад crag поверх hybrid: round1 = dense+BM25+RRF через `fusion.fuse`, 2-й раунд expand_query/top_k триггерится по `crag.hybrid_threshold` 0.45 (RRF-шкала, отдельный от `crag.threshold` 0.75 Cosine) (`backend/retrieval/crag.py`, `backend/config.yaml`); эмбеддинги bge-m3 1024d, прогон 20.12.2026 | 85 | 74 | 7.8 | 2863 | **Не помог / ухудшил**: correct −11 к crag (96; потеряны Q9, Q11, Q20 — их возвращает только 2-й dense-раунд crag; search-скоры по ним не изменились — 0.5/0.5/1.0, деградация на этапе генерации из-за иного контекста в промпте), search 74 без изменений (0), выигрыш только в цене (tokens −3361, seconds −1.7). 2-й раунд по RRF-порогу не срабатывал (RRF top-1 ≥ 0.5 на корпусе); прогон при пороге 0.25 дал те же 85/74; деградация воспроизведена повторным прогоном. `crag.hybrid_threshold` возвращён в 0.45, crag остаётся лучшим |
 | crag-dense-hybrid | пересмотр схемы: round1 = dense (Cosine, база 96), round2 = fusion (`fusion.fuse`: dense+BM25+серверный RRF) при low-confidence Cosine top-1 < `crag.threshold` 0.75; `expand_query` для длинных сохранён, `crag.hybrid_threshold` (RRF) убран (`backend/retrieval/crag.py`, `backend/config.yaml`); эмбеддинги bge-m3 1024d, прогон 20.12.2026 | **96** | **74** | 9.4 | 6216 | **Не помог поверх dense**: correct 96 == 96, search 74 == 74 (дельта 0 по всем 26 вопросам, `compare_eval.py`: «Деградаций по вопросам нет»); BM25 в round2 неотличим от dense round2 (fusion включает dense-prefetch `dense_limit=50`), роста на Q1/Q3/Q6 не проявилось; выгода только −0.1 с / −8 токенов (в пределах шума). Оставшиеся ошибки — уверенные числовые промахи (Q4/Q5/Q7/Q15 search=0, Q9/Q11 search=0.5), порог уверенности их не ловит. **Тема каскада crag+hybrid закрыта** (ADR-016) |
 
@@ -66,6 +66,9 @@
 > crag+hybrid закрыта** — ToDo-17 (round1=fusion) деградация 85,
 > ToDo-18 (round2=fusion) 96 без изменений; crag (dense round1 +
 > dense round2 + expand_query, 96/74/9.5/6224) — финальный лучший.
+> Код приведён к ADR-016 (ToDo-19, 21.12.2026): round2 = `dense.search`
+> (Cosine), не fusion — шкала `Found.score` в crag единая, замер
+> `crag-round2-dense` — дельта 0 к эталону `crag.json`.
 
 > Вставка от AI: в `eval_results/` также есть ранние прогоны
 > `2026-12-18_13-41-56_'grep'.json` (grep 50%) и отладочные `vector.simple*`
@@ -281,15 +284,21 @@ Cosine < 0.75) — замер сделан, **не помог поверх dense
 неотличим от dense, fusion включает dense-prefetch). **Тема каскада
 crag+hybrid закрыта (21.12.2026, ADR-016)** — оба варианта провалены
 (ToDo-17: round1=fusion — 85, деградация; ToDo-18: round2=fusion — 96
-без изменений).
+без изменений). **Код приведён к ADR-016 (ToDo-19, 21.12.2026)** —
+round2 = `dense.search` (Cosine, единая шкала `Found.score`),
+`fusion.fuse` — только в `SEARCH_MODE=hybrid`; воспроизводимость
+подтверждена замером `crag-round2-dense` (дельта 0 к эталону `crag.json`).
 Итог: лучший вариант приложения —
 **crag** (96% / 74% / 9.5 с / 6224 токенов, прогон 19.12.2026 на bge-m3
 1024d, дорого по tokens); bge-m3-dense — 85% / 74% / 8.4 с / 2873;
 hybrid — 85% / 74% / 7.8 с / 2862 (по correct равен bge-m3-dense, crag не
 догнал: потеряны Q9, Q11, Q20); crag-hybrid — 85% / 74% / 7.8 с / 2863
 (потеряны те же Q9, Q11, Q20); crag-dense-hybrid — 96% / 74% / 9.4 с /
-6216 (идентичен crag по correct/search, роста нет); база simple —
+6216 (идентичен crag по correct/search, роста нет); финальный код crag —
+round2=dense (ToDo-19, замер `crag-round2-dense`: дельта 0 к эталону);
+база simple —
 38% / 26% / 7.5 с / 1476; grep-baseline — 58% / н/д / 23.5 с / 12121.
 
 *Документ подготовлен агентом (вставки от AI помечены). Числа — из
-`eval_results/*.json` от 18–20.12.2026; финальное решение — 21.12.2026.*
+`eval_results/*.json` от 18–20.12.2026; финальное решение — 21.12.2026,
+код crag приведён к ADR-016 (round2=dense) в ToDo-19 (21.12.2026).*

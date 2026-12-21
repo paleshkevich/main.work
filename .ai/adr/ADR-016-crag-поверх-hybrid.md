@@ -1,8 +1,9 @@
 ## ADR-016: crag поверх hybrid (round1 = dense+BM25+RRF)
 
-**Статус:** Принято (обновлено 2026-12-20: итог ToDo-18 — «не помог
-поверх dense», см. «Итог замера ToDo-18»; решение владельца — откат к
-crag-dense или оставить round2=fusion как базу — не зафиксировано)
+**Статус:** Принято (обновлено 2026-12-21: финальное решение владельца —
+тема каскада закрыта, crag-dense — финальный лучший; код приведён к
+ADR-016 в ToDo-19: round2 = `dense.search`, `fusion.fuse` из crag убран —
+остался только для `SEARCH_MODE=hybrid`, ADR-015)
 
 **Контекст:** Эксперименты ToDo-13 дали два рабочих варианта поиска: `crag`
 (двухраундовый dense, round1 = dense, порог Cosine top-1 = 0.75, замер
@@ -124,9 +125,22 @@ ToDo-18 (round2=fusion поверх dense) — 96 без изменений (BM2
 expand_query для длинных, 96/74/9.5/6224) — финальный лучший
 вариант**; `SEARCH_MODE=crag` (дефолт, ADR-015) не меняется;
 `crag.threshold` 0.75 (Cosine) — в `backend/config.yaml`, не env
-(ADR-011). Код `crag.py` после ToDo-18 (round2=`fusion.fuse`) почти
-идентичен crag-dense по метрикам; при очистке можно вернуть round2
-к `dense.search` (ToDo-13/07), убрав мёртвый `fusion` из round2.
+(ADR-011).
+
+**Код приведён к настоящему ADR (ToDo-19, 21.12.2026):** экспериментальный
+код ToDo-18/01 (round2=`fusion.fuse`) в `backend/retrieval/crag.py` откачен —
+round2 = `dense.search(query|expanded, limit=crag.top_k())`, как на момент
+съёмки эталона `crag.json` (96/74). Мотивы: (1) `Found.score` после round2
+стал RRF (~0.5–0.83) против Cosine round1 — журнал `logs/queries.jsonl`
+неконсистентен, смешанная шкала (провал ToDo-17 с порогом 0.45 в RRF-шкале
+уже показал опасность); (2) round2=fusion тянул зависимость crag от payload
+TEXT-индекса на `content` (`ensure_payload_index`) — теперь она остаётся
+только в `SEARCH_MODE=hybrid`; (3) `fusion.fuse` остаётся в
+`backend/retrieval/fusion.py` для `hybrid` (ADR-015), не удаляется.
+`crag.hybrid_threshold` в `config.yaml` не восстанавливается (убран в
+ToDo-18/02). Воспроизводимость финала подтверждена замером
+`crag-round2-dense` (ToDo-19/04): дельта 0 по всем 26 вопросам к эталону
+`crag.json` (correct 96, search 74).
 
 **Альтернативы ToDo-18:**
 - D3 — dense → expand+hybrid round2 (LLM-расширение + hybrid в каждом
@@ -138,4 +152,4 @@ expand_query для длинных, 96/74/9.5/6224) — финальный лу�
 
 **Решение принято 2026-12-20** (обновлено 2026-12-21: финальное
 решение владельца — тема каскада закрыта, crag-dense — финальный
-лучший).
+лучший; код приведён к ADR в ToDo-19 — round2 = `dense.search`).

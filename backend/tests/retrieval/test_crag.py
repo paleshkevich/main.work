@@ -2,22 +2,23 @@
 
 Запуск из корня репозитория: python -m pytest backend/tests/retrieval/test_crag.py -v
 
-round1 = `dense.search` (Cosine, ToDo-13/07), round2 = `fusion.fuse` (dense +
-BM25 + server-side RRF, ToDo-17/01), триггер 2-го раунда — `crag_threshold()`
-(Cosine-шкала, ToDo-18/01). ToDo-17 (round1=fusion, RRF-порог) провален —
-85 correct vs 96 у crag-dense, откачен; `crag_hybrid_threshold` убран. Тесты
-поведения `search` мокают `dense.search` и `fusion.fuse` (на модулях
-`retrieval.dense` / `retrieval.fusion` — импорты в crag.search ленивые) и
-`expand_query`: реальных Ollama/Qdrant, сети и indexer нет. Контракт
-(ToDo-18/01):
+round1 и round2 — `dense.search` (Cosine, ToDo-19: ADR-016 — round2 = dense,
+единая шкала `Found.score`; ToDo-17 round1=fusion провален — 85 correct vs 96
+у crag-dense, ToDo-18 round2=fusion роста не дал — 96 == 96). Триггер 2-го
+раунда — `crag_threshold()` (Cosine-шкала, ToDo-18/01). `fusion.fuse` из crag
+не вызывается (импорт убран в ToDo-19) — тестируется отдельно в test_fusion.py
+для `SEARCH_MODE=hybrid`. Тесты поведения `search` мокают `dense.search` (на
+модуле `retrieval.dense` — импорт в crag.search ленивый) и `expand_query`:
+реальных Ollama/Qdrant, сети и indexer нет. Контракт (ToDo-19):
 1. Cosine-score top-1 >= crag.threshold (0.75) -> один раунд, queries = [query];
-2. score < порога, короткий запрос -> 2-й раунд fuse(query, limit=crag.top_k),
-   без LLM, queries = [query];
+2. score < порога, короткий запрос -> 2-й раунд dense.search(query,
+   limit=crag.top_k), без LLM, queries = [query];
 3. score < порога, длинный запрос (len > rewrite.threshold_chars) -> 2-й раунд
-   fuse(expanded, limit=crag.top_k), queries = [query, expanded];
+   dense.search(expanded, limit=crag.top_k), queries = [query, expanded];
 4. пустой 2-й раунд -> возвращается 1-й (не ухудшать), queries = [query];
 5. пустой 1-й раунд -> без 2-го, queries = [query];
-6. триггер только по crag_threshold (Cosine); crag_hybrid_threshold убран.
+6. триггер только по crag_threshold (Cosine); crag_hybrid_threshold убран;
+   fusion из crag не вызывается.
 Граничное: score top-1 < 0 — защита от некорректного скоринга, 2-й не
 запускается.
 """
@@ -78,7 +79,8 @@ def fixed_crag_params(monkeypatch):
 
 @pytest.fixture
 def dense_state(monkeypatch):
-    """Мок dense.search (round1, ToDo-18/01): очередь результатов + записи вызовов.
+    """Мок dense.search (round1 + round2, ToDo-19): очередь результатов +
+    записи вызовов.
 
     Настраивается списком SearchResult в state["results"]: k-й вызов возвращает
     k-й элемент (последний элемент переиспользуется, при пустом списке —
@@ -97,21 +99,6 @@ def dense_state(monkeypatch):
 
 
 @pytest.fixture
-def fusion_state(monkeypatch):
-    """Мок fusion.fuse (round2, ToDo-18/01): очередь результатов + записи вызовов."""
-    state = {"results": [], "calls": []}
-
-    def fake_fuse(query, limit=8):
-        state["calls"].append({"query": query, "limit": limit})
-        idx = min(len(state["calls"]) - 1, max(len(state["results"]) - 1, 0))
-        found = state["results"][idx].found if state["results"] else []
-        return SearchResult(found=list(found), queries=[query])
-
-    monkeypatch.setattr(fusion_module, "fuse", fake_fuse)
-    return state
-
-
-@pytest.fixture
 def expand_calls(monkeypatch):
     """Мок crag.expand_query: записи запросов + фиксированное расширение."""
     calls = []
@@ -126,9 +113,8 @@ def expand_calls(monkeypatch):
 
 @pytest.fixture
 def forbidden_calls(monkeypatch):
-    """Шпионы indexer.embed/search/search_hybrid: crag после ToDo-18/01 зовёт
-    только dense.search и fusion.fuse (оба замоканы) — любое обращение к
-    indexer фиксируется."""
+    """Шпионы indexer.embed/search/search_hybrid: crag после ToDo-19 зовёт
+    только dense.search (замокан) — любое обращение к indexer фиксируется."""
     calls = {"indexer.embed": [], "indexer.search": [], "indexer.search_hybrid": []}
 
     def spy(name):
@@ -148,10 +134,10 @@ def forbidden_calls(monkeypatch):
 
 
 def test_high_score_top1_single_round(
-    dense_state, fusion_state, fixed_crag_params, expand_calls, forbidden_calls
+    dense_state, fixed_crag_params, expand_calls, forbidden_calls
 ):
     """Cosine-score top-1 >= crag_threshold -> 1-й раунд как есть, queries=[query],
-    dense.search 1 вызов (limit = дефолтные 8), fusion.fuse 0 вызовов."""
+    dense.search 1 вызов (limit = дефолтные 8), round2 не стартовал."""
     first = SearchResult(found=make_found(top_score=0.82), queries=["q"])
     dense_state["results"] = [first]
     result = crag_module.search("как настроить qdrant")
@@ -161,7 +147,6 @@ def test_high_score_top1_single_round(
     assert result.queries == ["как настроить qdrant"]
     assert len(dense_state["calls"]) == 1  # round1 — ровно один вызов
     assert dense_state["calls"][0]["limit"] == 8  # дефолтный limit 1-го раунда
-    assert fusion_state["calls"] == []  # 2-й раунд не стартовал
     assert expand_calls == []  # LLM-расширение не нужно
     assert all(v == [] for v in forbidden_calls.values())
 
@@ -170,22 +155,19 @@ def test_high_score_top1_single_round(
 
 
 def test_low_score_short_query_second_round_top_k(
-    dense_state, fusion_state, fixed_crag_params, expand_calls, forbidden_calls
+    dense_state, fixed_crag_params, expand_calls, forbidden_calls
 ):
-    """score < порога, len <= threshold_chars -> 2-й раунд fuse(query,
+    """score < порога, len <= threshold_chars -> 2-й раунд dense.search(query,
     limit=crag.top_k), без LLM, queries=[query]."""
     dense_state["results"] = [
-        SearchResult(found=make_found(top_score=0.5), queries=["q"])
-    ]
-    fusion_state["results"] = [
-        SearchResult(found=make_found(top_score=0.82), queries=["q"])
+        SearchResult(found=make_found(top_score=0.5), queries=["q"]),
+        SearchResult(found=make_found(top_score=0.82), queries=["q"]),
     ]
     result = crag_module.search("вопрос про чанкер")
 
-    assert len(dense_state["calls"]) == 1  # round1
-    assert len(fusion_state["calls"]) == 1  # round2
-    assert fusion_state["calls"][0]["limit"] == TOP_K  # top_k 2-го раунда
-    assert fusion_state["calls"][0]["query"] == "вопрос про чанкер"
+    assert len(dense_state["calls"]) == 2  # round1 + round2
+    assert dense_state["calls"][1]["limit"] == TOP_K  # top_k 2-го раунда
+    assert dense_state["calls"][1]["query"] == "вопрос про чанкер"
     assert expand_calls == []  # короткий запрос — расширение не нужно
     assert result.queries == ["вопрос про чанкер"]  # запрос не менялся
     assert len(result.found) == 3
@@ -196,26 +178,23 @@ def test_low_score_short_query_second_round_top_k(
 
 
 def test_low_score_long_query_expanded_via_llm(
-    dense_state, fusion_state, fixed_crag_params, expand_calls, forbidden_calls
+    dense_state, fixed_crag_params, expand_calls, forbidden_calls
 ):
-    """score < порога, len > threshold_chars -> 2-й раунд fuse(expanded,
+    """score < порога, len > threshold_chars -> 2-й раунд dense.search(expanded,
     limit=crag.top_k), queries=[query, expanded]."""
     long_query = "очень длинный вопрос про устройство института " * 60
     assert len(long_query) > THRESHOLD_CHARS
 
     dense_state["results"] = [
-        SearchResult(found=make_found(top_score=0.5), queries=["q"])
-    ]
-    fusion_state["results"] = [
-        SearchResult(found=make_found(top_score=0.82), queries=["q"])
+        SearchResult(found=make_found(top_score=0.5), queries=["q"]),
+        SearchResult(found=make_found(top_score=0.82), queries=["q"]),
     ]
     result = crag_module.search(long_query)
 
     assert expand_calls == [long_query]  # ровно одно расширение
-    assert len(dense_state["calls"]) == 1
-    assert len(fusion_state["calls"]) == 1
-    assert fusion_state["calls"][0]["query"] == EXPANDED
-    assert fusion_state["calls"][0]["limit"] == TOP_K
+    assert len(dense_state["calls"]) == 2  # round1 + round2
+    assert dense_state["calls"][1]["query"] == EXPANDED
+    assert dense_state["calls"][1]["limit"] == TOP_K
     assert result.queries == [long_query, EXPANDED]
     assert len(result.found) == 3
     assert all(v == [] for v in forbidden_calls.values())
@@ -225,16 +204,17 @@ def test_low_score_long_query_expanded_via_llm(
 
 
 def test_empty_second_round_returns_first(
-    dense_state, fusion_state, fixed_crag_params, expand_calls
+    dense_state, fixed_crag_params, expand_calls
 ):
     """2-й раунд пуст -> результат 1-го (не ухудшать), queries=[query]."""
     first = SearchResult(found=make_found(top_score=0.5), queries=["q"])
-    dense_state["results"] = [first]
-    fusion_state["results"] = [SearchResult(found=[], queries=["q"])]
+    dense_state["results"] = [
+        first,
+        SearchResult(found=[], queries=["q"]),
+    ]
     result = crag_module.search("вопрос")
 
-    assert len(dense_state["calls"]) == 1
-    assert len(fusion_state["calls"]) == 1
+    assert len(dense_state["calls"]) == 2  # round1 + round2
     assert len(result.found) == 3  # выдача 1-го раунда
     assert result.found[0].score == pytest.approx(0.5)
     assert result.queries == ["вопрос"]
@@ -244,54 +224,68 @@ def test_empty_second_round_returns_first(
 # --- Сценарий 5: пустой 1-й раунд -> без 2-го -----------------------------------
 
 
-def test_empty_first_round_no_second_round(
-    dense_state, fusion_state, fixed_crag_params, expand_calls
-):
+def test_empty_first_round_no_second_round(dense_state, fixed_crag_params, expand_calls):
     """Пустая выдача 1-го раунда -> без 2-го (found=[] — отказ ТЗ)."""
     dense_state["results"] = [SearchResult(found=[], queries=["q"])]
     result = crag_module.search("абракадабра")
 
     assert len(dense_state["calls"]) == 1
-    assert fusion_state["calls"] == []  # 2-й раунд не запускался
     assert result.found == []
     assert result.queries == ["абракадабра"]
 
 
-# --- Сценарий 6: триггер по crag_threshold (Cosine), hybrid_threshold убран ------
+# --- Сценарий 6: триггер по crag_threshold (Cosine), fusion не вызывается --------
 
 
 def test_trigger_uses_crag_threshold_not_hybrid(
-    monkeypatch, tmp_path, dense_state, fusion_state, expand_calls
+    monkeypatch, tmp_path, dense_state, expand_calls
 ):
     """Триггер 2-го раунда — только crag_threshold() (Cosine):
     threshold из конфига; crag_hybrid_threshold удалён (ToDo-17 провален,
-    ToDo-18/01), обращение к нему невозможно."""
+    ToDo-18/01); fusion.fuse из crag.search не вызывается (импорт убран,
+    ToDo-19 — round2 = dense.search)."""
     config = tmp_path / "config.yaml"
     config.write_text("crag:\n  threshold: 0.9\n", encoding="utf-8")
     monkeypatch.setattr(settings_module, "CONFIG_PATH", str(config))
     assert crag_module.crag_threshold() == 0.9
     assert not hasattr(crag_module, "crag_hybrid_threshold")
     assert not hasattr(crag_module, "DEFAULT_CRAG_HYBRID_THRESHOLD")
+    # round2 = dense.search: fusion в crag.search не импортируется и не зовётся
+    fusion_spy_calls = []
+    monkeypatch.setattr(
+        fusion_module,
+        "fuse",
+        lambda *args, **kwargs: fusion_spy_calls.append({"args": args, "kwargs": kwargs}),
+    )
 
-    # score 0.5 < 0.9 -> 2-й раунд; 0.95 >= 0.9 -> один раунд
+    # score 0.5 < 0.9 -> 2-й раунд (dense); 0.95 >= 0.9 -> один раунд
+    dense_state["results"] = [
+        SearchResult(found=make_found(top_score=0.5), queries=["q"]),
+        SearchResult(found=make_found(top_score=0.82), queries=["q"]),
+    ]
+    low = crag_module.search("вопрос")
+
+    assert len(dense_state["calls"]) == 2  # round1 + round2 (dense)
+    assert dense_state["calls"][1]["limit"] == crag_module.crag_top_k()
+    assert fusion_spy_calls == []  # fusion.fuse из crag не вызывался
+    assert low.queries == ["вопрос"]
+    assert len(low.found) == 3
+    assert expand_calls == []
+
     dense_state["results"] = [
         SearchResult(found=make_found(top_score=0.95), queries=["q"])
     ]
-    result = crag_module.search("вопрос")
+    high = crag_module.search("вопрос")
 
-    assert len(dense_state["calls"]) == 1
-    assert fusion_state["calls"] == []  # 0.95 >= 0.9 — порог не сработал
-    assert result.queries == ["вопрос"]
-    assert len(result.found) == 3
-    assert expand_calls == []
+    assert len(dense_state["calls"]) == 3  # round2 не запускался (0.95 >= 0.9)
+    assert high.queries == ["вопрос"]
+    assert len(high.found) == 3
 
 
 # --- Граничный случай: score top-1 < 0 — защита от некорректного скоринга --------
 
 
-def test_negative_score_no_second_round(
-    dense_state, fusion_state, fixed_crag_params, expand_calls
-):
+def test_negative_score_no_second_round(dense_state, fixed_crag_params, expand_calls):
     """score top-1 < 0 — защита от сбоя скоринга Qdrant, 2-й не срабатывает."""
     dense_state["results"] = [
         SearchResult(found=make_found(top_score=-0.001), queries=["q"])
@@ -299,7 +293,6 @@ def test_negative_score_no_second_round(
     result = crag_module.search("вопрос")
 
     assert len(dense_state["calls"]) == 1
-    assert fusion_state["calls"] == []
     assert result.queries == ["вопрос"]
     assert expand_calls == []
 
@@ -339,22 +332,20 @@ def test_crag_defaults_when_config_missing(monkeypatch):
 
 
 def test_retrieval_search_delegates_to_crag(
-    monkeypatch, dense_state, fusion_state, fixed_crag_params
+    monkeypatch, dense_state, fixed_crag_params
 ):
     """retrieval.search — единая точка входа (ADR-015): дефолтный режим `crag`
     (env SEARCH_MODE не задан) -> вызывается crag.search, limit доходит,
-    round2 (fusion) идёт с crag.top_k (низкий Cosine score top-1)."""
+    round2 (dense.search) идёт с crag.top_k (низкий Cosine score top-1)."""
     monkeypatch.delenv("SEARCH_MODE", raising=False)
     dense_state["results"] = [
-        SearchResult(found=make_found(top_score=0.5), queries=["q"])
-    ]
-    fusion_state["results"] = [
-        SearchResult(found=make_found(top_score=0.82), queries=["q"])
+        SearchResult(found=make_found(top_score=0.5), queries=["q"]),
+        SearchResult(found=make_found(top_score=0.82), queries=["q"]),
     ]
     result = retrieval_package.search("вопрос", limit=3)
 
     assert isinstance(result, SearchResult)
     # 1-й раунд прошёл с переданным limit, 2-й — с crag.top_k
     assert dense_state["calls"][0]["limit"] == 3
-    assert fusion_state["calls"][0]["limit"] == TOP_K
+    assert dense_state["calls"][1]["limit"] == TOP_K
     assert result.queries == ["вопрос"]

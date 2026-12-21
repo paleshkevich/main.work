@@ -3,15 +3,18 @@
 Гипотеза: при низком Cosine `score` top-1 (ниже `crag.threshold`, дефолт 0.75)
 первый dense-поиск, скорее всего, промахнулся — срабатывает второй раунд:
 - длинный запрос (больше `rewrite.threshold_chars`, тот же порог, что в
-  ToDo-13/03): LLM расширяет запрос синонимами (`expand_query`) и fusion идёт
-  по расширенному запросу с `crag.top_k` (дефолт 20);
-- короткий запрос: fusion по тому же запросу, но с `crag.top_k`.
+  ToDo-13/03): LLM расширяет запрос синонимами (`expand_query`) и dense-поиск
+  идёт по расширенному запросу с `crag.top_k` (дефолт 20);
+- короткий запрос: dense-поиск по тому же запросу с `crag.top_k`.
 
-Round1 — `dense.search` (Cosine, сильный базовый поиск), round2 — `fusion.fuse`
-(dense + BM25 + server-side RRF Qdrant, ToDo-17/01): BM25 ловит точные термины,
-которые dense промахнул. Порог 2-го раунда — `crag.threshold` (Cosine-шкала
-round1=dense), не `hybrid_threshold` (RRF): ToDo-17 (round1=fusion) провален —
-85 correct vs 96 у crag-dense, вариант откачен.
+Round1 и round2 — `dense.search` (Cosine): шкала `Found.score` единая в обоих
+раундах, журнал queries.jsonl консистентен. Финал по ADR-016 (ToDo-19):
+round2 = `dense.search` — ToDo-17 (round1=fusion) провален (85 correct vs 96
+у crag-dense), ToDo-18 (round2=fusion) роста не дал (96 == 96, BM25 в round2
+неотличим от dense — fusion включает dense-prefetch). `fusion.fuse` остаётся
+только для `SEARCH_MODE=hybrid` (ADR-015); зависимость от payload TEXT-индекса
+на `content` в crag не нужна — как на момент съёмки эталона `crag.json`
+(96/74/9.5/6224).
 
 Калибровка порога — по прогону bge-m3-dense (коммит 2ca8848): p25 score
 top-1 = 0.7979, медиана 0.8161; порог 0.75 ниже p10 (0.5654) -> второй раунд
@@ -119,26 +122,28 @@ def expand_query(query: str) -> str:
 
 
 def search(query: str, limit: int = 8) -> SearchResult:
-    """Двухраундовый поиск по порогу уверенности top-1 (ToDo-13/07, ToDo-18/01).
+    """Двухраундовый поиск по порогу уверенности top-1 (ToDo-13/07, ToDo-19).
 
     Первый раунд — `dense.search` (Cosine, ToDo-13/07) исходного запроса с
     `limit`. Если выдача пустая, score top-1 < 0 (защита от некорректного
     скоринга) или score >= `crag.threshold` (Cosine, 0.75) — возвращаем первый
-    раунд (queries = [query]). Иначе второй раунд — `fusion.fuse` (dense + BM25
-    + server-side RRF Qdrant, ToDo-17/01): BM25 ловит точные термины, которые
-    dense промахнул.
-    - длинный запрос (len > rewrite.threshold_chars): fuse по расширенному
-      LLM запросу с `crag.top_k`, queries = [query, expanded];
-    - короткий: fuse по тому же запросу с `crag.top_k`, queries = [query]
-      (запрос не менялся — в журнал уходит один).
+    раунд (queries = [query]). Иначе второй раунд — снова `dense.search`
+    (ToDo-19, единая Cosine-шкала `Found.score` в обоих раундах, как в
+    ADR-016 и в замере эталона `crag.json` 96/74):
+    - длинный запрос (len > rewrite.threshold_chars): dense-поиск по
+      расширенному LLM запросу с `crag.top_k`, queries = [query, expanded];
+    - короткий: dense-поиск по тому же запросу с `crag.top_k`, queries =
+      [query] (запрос не менялся — в журнал уходит один).
     Пустой второй раунд -> первый (не ухудшать, queries = [query]).
 
-    Примечание: ToDo-17 (round1=fusion, триггер по RRF-порогу) провален —
-    85 correct vs 96 у crag-dense; round1 возвращён к dense, триггер —
-    `crag.threshold` (Cosine), `crag.hybrid_threshold` убран.
+    Примечания: ToDo-17 (round1=fusion, триггер по RRF-порогу) провален —
+    85 correct vs 96 у crag-dense, round1 возвращён к dense; ToDo-18
+    (round2=fusion, ToDo-18/01) роста не дал — 96 == 96, BM25 в round2
+    неотличим от dense (fusion включает dense-prefetch). Финал по ADR-016 —
+    dense round1 + dense round2; `fusion.fuse` остаётся только для
+    `SEARCH_MODE=hybrid` (ADR-015).
     """
     from .dense import search as _dense_search
-    from .fusion import fuse
     from .rewrite import threshold_chars
 
     first = _dense_search(query, limit=limit)
@@ -153,11 +158,11 @@ def search(query: str, limit: int = 8) -> SearchResult:
         return first
     if len(query) > threshold_chars():
         expanded = expand_query(query)
-        second = fuse(expanded, limit=crag_top_k())
+        second = _dense_search(expanded, limit=crag_top_k())
         if not second.found:
             return first
         return SearchResult(found=second.found, queries=[query, expanded])
-    second = fuse(query, limit=crag_top_k())
+    second = _dense_search(query, limit=crag_top_k())
     if not second.found:
         return first
     return SearchResult(found=second.found, queries=[query])
