@@ -61,7 +61,7 @@ OLLAMA_CONTEXT_LENGTH=16384 ollama serve
 
 | `SEARCH_MODE` | Реализация | Состав |
 |---|---|---|
-| `crag` (дефолт: env не задан/пуст) | `retrieval.crag.search` | dense round-1; при score top-1 < 0.75 — round-2 (LLM `expand_query` для длинных, top_k 20) |
+| `crag` (дефолт: env не задан/пуст) | `retrieval.crag.search` | dense round-1; при score top-1 < 0.75 — round-2 через `fusion.fuse` (dense+BM25+RRF, LLM `expand_query` для длинных, top_k 20). Round-2 через fusion не дал роста поверх dense (ToDo-18, ADR-016), но и не ухудшил — оставлен |
 | `dense` | `retrieval.dense.search` | rewrite длинных (>2000 символов) + dense top-8 |
 | `hybrid` | `retrieval.fusion.fuse` | rewrite длинных + dense top-50 + BM25 (Qdrant TEXT index по `content`) + RRF, top-8 |
 
@@ -159,11 +159,12 @@ CI (GitHub Actions, `.github/workflows/ci.yml`) на каждый push/PR зап
 
 ## Соблюдение ADR
 
-Система следует ADR-001…ADR-015 (`.ai/adr/`, сводка в `DECISIONS.md`): локальная
+Система следует ADR-001…ADR-016 (`.ai/adr/`, сводка в `DECISIONS.md`): локальная
 работа без облачных сервисов (ADR-001), Qdrant как единственное векторное
 хранилище (ADR-002), Ollama на хосте через `host.docker.internal` (ADR-003),
 nginx: `/` → frontend, `/api` → backend (ADR-004), поток данных через backend
 (ADR-005), документы read-only (ADR-008), env-граница `LLM_BASE_URL`/`LLM_MODEL`
 (ADR-011), контракт `POST /ask` и журнал (ADR-012), автозапуск индексации
 (ADR-013), фронтенд только через `/api` (ADR-010), вариант поиска через env
-`SEARCH_MODE` (ADR-015).
+`SEARCH_MODE` (ADR-015), каскад crag поверх hybrid — оба варианта не помогли,
+тема закрыта (ADR-016).

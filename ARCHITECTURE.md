@@ -2,7 +2,7 @@
 
 Локальная RAG-система ответов на вопросы по базе документов. Полностью офлайн
 (ADR-001): Qdrant для векторов, Ollama на хост-машине для эмбеддингов и
-генерации. Свободные решения — `.ai/adr/` (ADR-001…ADR-015), сводка —
+генерации. Свободные решения — `.ai/adr/` (ADR-001…ADR-016), сводка —
 `DECISIONS.md`.
 
 ## Путь вопроса до ответа
@@ -26,8 +26,11 @@ flowchart LR
 2. **Поиск** — единый слой `backend/retrieval/`, вариант выбирается env
    `SEARCH_MODE` (ADR-015), дефолт `crag`:
    - **crag** (по умолчанию): dense round-1; при score top-1 < 0.75 — round-2
-     (длинный запрос LLM расширяет синонимами `expand_query`, короткий ищется
-     с top_k 20);
+     через `fusion.fuse` (dense+BM25+серверный RRF Qdrant): длинный запрос LLM
+     расширяет синонимами `expand_query`, короткий ищется с top_k 20. Round-2
+     через fusion добавлен в ToDo-18 (замер: не помог поверх dense —
+     `fusion.fuse` включает dense-prefetch, потому выдача неотличима от dense
+     round-2); тема каскада crag+hybrid закрыта (ADR-016);
    - **dense**: rewrite длинных запросов (>2000 символов) + dense top-8;
    - **hybrid**: rewrite длинных + dense top-50 + BM25 (Qdrant payload TEXT
      index по `content`) + RRF-слияние (серверный Fusion.RRF), top-8.
