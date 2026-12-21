@@ -21,6 +21,17 @@ round1 и round2 — `dense.search` (Cosine, ToDo-19: ADR-016 — round2 = dense
    fusion из crag не вызывается.
 Граничное: score top-1 < 0 — защита от некорректного скоринга, 2-й не
 запускается.
+
+ToDo-21 (семантика limit): round2 возвращает пул crag.top_k кандидатов,
+но SearchResult.found усекается до crag_context_chunks(limit) — дефолт
+= limit (config.yaml crag.context_chunks переопределяет). limit значит
+«чанков в промпт» во всех режимах (ADR-016); сценарии усечения:
+- context_chunks = limit (дефолт): round2 20 -> found = limit (8);
+- context_chunks = 12 (config): round2 20 -> found 12;
+- context_chunks < limit: усечение до context_chunks (меньше, чем просили);
+- context_chunks > top_k: found <= top_k (нельзя усечь до большего, чем есть);
+- context_chunks некорректный (<= 0 / не int) -> дефолт limit;
+- порог не сработал -> round1 без усечения (limit чанков).
 """
 import os
 import sys
@@ -71,9 +82,13 @@ def make_found(n: int = 3, top_score: float = 0.82):
 
 @pytest.fixture
 def fixed_crag_params(monkeypatch):
-    """Фиксированные порог/top_k/threshold_chars: тесты не зависят от config.yaml."""
+    """Фиксированные порог/top_k/context_chunks/threshold_chars: тесты не
+    зависят от config.yaml (crag_context_chunks мокается на дефолт = limit)."""
     monkeypatch.setattr(crag_module, "crag_threshold", lambda: CRAG_THRESHOLD)
     monkeypatch.setattr(crag_module, "crag_top_k", lambda: TOP_K)
+    monkeypatch.setattr(
+        crag_module, "crag_context_chunks", lambda limit: limit
+    )
     monkeypatch.setattr(rewrite_module, "threshold_chars", lambda: THRESHOLD_CHARS)
 
 
@@ -158,19 +173,23 @@ def test_low_score_short_query_second_round_top_k(
     dense_state, fixed_crag_params, expand_calls, forbidden_calls
 ):
     """score < порога, len <= threshold_chars -> 2-й раунд dense.search(query,
-    limit=crag.top_k), без LLM, queries=[query]."""
+    limit=crag.top_k), без LLM, queries=[query]; found усечён до limit
+    (дефолт context_chunks = limit, ToDo-21)."""
     dense_state["results"] = [
-        SearchResult(found=make_found(top_score=0.5), queries=["q"]),
-        SearchResult(found=make_found(top_score=0.82), queries=["q"]),
+        SearchResult(found=make_found(20, top_score=0.5), queries=["q"]),
+        SearchResult(found=make_found(20, top_score=0.82), queries=["q"]),
     ]
-    result = crag_module.search("вопрос про чанкер")
+    result = crag_module.search("вопрос про чанкер", limit=8)
 
     assert len(dense_state["calls"]) == 2  # round1 + round2
-    assert dense_state["calls"][1]["limit"] == TOP_K  # top_k 2-го раунда
+    assert dense_state["calls"][0]["limit"] == 8  # round1 с переданным limit
+    assert dense_state["calls"][1]["limit"] == TOP_K  # top_k пула round2
     assert dense_state["calls"][1]["query"] == "вопрос про чанкер"
     assert expand_calls == []  # короткий запрос — расширение не нужно
     assert result.queries == ["вопрос про чанкер"]  # запрос не менялся
-    assert len(result.found) == 3
+    assert len(result.found) == 8  # усечение до limit (context_chunks = limit)
+    assert result.found[0].score == pytest.approx(0.82)
+    assert result.found[-1].score == pytest.approx(0.75)  # 0.82 - 0.01*7
     assert all(v == [] for v in forbidden_calls.values())
 
 
@@ -181,22 +200,23 @@ def test_low_score_long_query_expanded_via_llm(
     dense_state, fixed_crag_params, expand_calls, forbidden_calls
 ):
     """score < порога, len > threshold_chars -> 2-й раунд dense.search(expanded,
-    limit=crag.top_k), queries=[query, expanded]."""
+    limit=crag.top_k), queries=[query, expanded]; found усечён до limit
+    (дефолт context_chunks = limit, ToDo-21)."""
     long_query = "очень длинный вопрос про устройство института " * 60
     assert len(long_query) > THRESHOLD_CHARS
 
     dense_state["results"] = [
-        SearchResult(found=make_found(top_score=0.5), queries=["q"]),
-        SearchResult(found=make_found(top_score=0.82), queries=["q"]),
+        SearchResult(found=make_found(20, top_score=0.5), queries=["q"]),
+        SearchResult(found=make_found(20, top_score=0.82), queries=["q"]),
     ]
-    result = crag_module.search(long_query)
+    result = crag_module.search(long_query, limit=8)
 
     assert expand_calls == [long_query]  # ровно одно расширение
     assert len(dense_state["calls"]) == 2  # round1 + round2
     assert dense_state["calls"][1]["query"] == EXPANDED
     assert dense_state["calls"][1]["limit"] == TOP_K
     assert result.queries == [long_query, EXPANDED]
-    assert len(result.found) == 3
+    assert len(result.found) == 8  # усечение до limit (context_chunks = limit)
     assert all(v == [] for v in forbidden_calls.values())
 
 
@@ -336,11 +356,12 @@ def test_retrieval_search_delegates_to_crag(
 ):
     """retrieval.search — единая точка входа (ADR-015): дефолтный режим `crag`
     (env SEARCH_MODE не задан) -> вызывается crag.search, limit доходит,
-    round2 (dense.search) идёт с crag.top_k (низкий Cosine score top-1)."""
+    round2 (dense.search) идёт с crag.top_k (низкий Cosine score top-1),
+    found усечён до limit (context_chunks = limit, ToDo-21)."""
     monkeypatch.delenv("SEARCH_MODE", raising=False)
     dense_state["results"] = [
-        SearchResult(found=make_found(top_score=0.5), queries=["q"]),
-        SearchResult(found=make_found(top_score=0.82), queries=["q"]),
+        SearchResult(found=make_found(20, top_score=0.5), queries=["q"]),
+        SearchResult(found=make_found(20, top_score=0.82), queries=["q"]),
     ]
     result = retrieval_package.search("вопрос", limit=3)
 
@@ -349,3 +370,138 @@ def test_retrieval_search_delegates_to_crag(
     assert dense_state["calls"][0]["limit"] == 3
     assert dense_state["calls"][1]["limit"] == TOP_K
     assert result.queries == ["вопрос"]
+    assert len(result.found) == 3  # усечение до limit (context_chunks = limit)
+
+
+# --- context_chunks: усечение found после round2 (ToDo-21) -----------------------
+
+
+def test_context_chunks_from_config_overrides_limit(monkeypatch, tmp_path):
+    """crag.context_chunks из config.yaml переопределяет limit (12 > 8):
+    round2 возвращает 20, found усечён до 12."""
+    config = tmp_path / "config.yaml"
+    config.write_text(
+        "crag:\n  threshold: 0.75\n  top_k: 20\n  context_chunks: 12\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(settings_module, "CONFIG_PATH", str(config))
+
+    assert crag_module.crag_context_chunks(8) == 12
+
+
+def test_context_chunks_smaller_than_limit(monkeypatch, tmp_path):
+    """crag.context_chunks < limit: усечение до context_chunks — меньше
+    чанков, чем просили (допустимо)."""
+    config = tmp_path / "config.yaml"
+    config.write_text("crag:\n  context_chunks: 4\n", encoding="utf-8")
+    monkeypatch.setattr(settings_module, "CONFIG_PATH", str(config))
+
+    assert crag_module.crag_context_chunks(8) == 4
+
+
+def test_context_chunks_invalid_falls_to_limit(monkeypatch, tmp_path):
+    """Некорректный context_chunks (не int / <= 0) -> дефолт limit."""
+    config = tmp_path / "config.yaml"
+    config.write_text("crag:\n  context_chunks: 0\n", encoding="utf-8")
+    monkeypatch.setattr(settings_module, "CONFIG_PATH", str(config))
+    assert crag_module.crag_context_chunks(8) == 8
+
+    config.write_text("crag:\n  context_chunks: -3\n", encoding="utf-8")
+    assert crag_module.crag_context_chunks(8) == 8
+
+    config.write_text("crag:\n  context_chunks: abc\n", encoding="utf-8")
+    assert crag_module.crag_context_chunks(8) == 8
+
+
+def test_context_chunks_missing_section_falls_to_limit(monkeypatch):
+    """Секция crag / ключ context_chunks отсутствует -> дефолт limit."""
+    monkeypatch.setattr(settings_module, "CONFIG_PATH", "/nonexistent/config.yaml")
+    assert crag_module.crag_context_chunks(8) == 8
+
+
+def test_search_truncates_found_to_context_chunks(
+    monkeypatch, dense_state, fixed_crag_params, expand_calls
+):
+    """Сценарий 2 (context_chunks = 12 в config): round2 возвращает пул
+    top_k (20), found усечён до 12 — больше limit, но <= top_k."""
+    monkeypatch.setattr(crag_module, "crag_context_chunks", lambda limit: 12)
+    dense_state["results"] = [
+        SearchResult(found=make_found(3, top_score=0.5), queries=["q"]),
+        SearchResult(found=make_found(20, top_score=0.82), queries=["q"]),
+    ]
+    result = crag_module.search("вопрос", limit=8)
+
+    assert len(dense_state["calls"]) == 2
+    assert dense_state["calls"][1]["limit"] == TOP_K
+    assert len(result.found) == 12  # context_chunks 12 > limit 8, <= top_k 20
+    assert result.queries == ["вопрос"]
+
+
+def test_search_context_chunks_below_limit(
+    monkeypatch, dense_state, fixed_crag_params, expand_calls
+):
+    """Сценарий 3 (context_chunks < limit): усечение до context_chunks —
+    в промпте меньше чанков, чем просили (допустимо)."""
+    monkeypatch.setattr(crag_module, "crag_context_chunks", lambda limit: 5)
+    dense_state["results"] = [
+        SearchResult(found=make_found(8, top_score=0.5), queries=["q"]),
+        SearchResult(found=make_found(20, top_score=0.82), queries=["q"]),
+    ]
+    result = crag_module.search("вопрос", limit=8)
+
+    assert len(dense_state["calls"]) == 2
+    assert len(result.found) == 5  # усечение до context_chunks 5 < limit 8
+    assert result.queries == ["вопрос"]
+
+
+def test_search_context_chunks_above_top_k_caps_at_pool(
+    monkeypatch, dense_state, fixed_crag_params, expand_calls
+):
+    """Сценарий 4 (context_chunks > top_k): found не может быть больше пула
+    round2 — len(found) <= top_k (min(context_chunks, len(second.found)))."""
+    monkeypatch.setattr(crag_module, "crag_context_chunks", lambda limit: 30)
+    dense_state["results"] = [
+        SearchResult(found=make_found(3, top_score=0.5), queries=["q"]),
+        SearchResult(found=make_found(20, top_score=0.82), queries=["q"]),
+    ]
+    result = crag_module.search("вопрос", limit=8)
+
+    assert len(dense_state["calls"]) == 2
+    assert dense_state["calls"][1]["limit"] == TOP_K
+    assert len(result.found) == TOP_K  # пул round2 20 < context_chunks 30
+    assert result.queries == ["вопрос"]
+
+
+def test_search_no_truncation_when_threshold_not_triggered(
+    monkeypatch, dense_state, fixed_crag_params, expand_calls
+):
+    """Сценарий 6 (порог не сработал): round1 как есть без усечения —
+    found = limit чанков round1 (context_chunks не применяется)."""
+    monkeypatch.setattr(crag_module, "crag_context_chunks", lambda limit: 5)
+    dense_state["results"] = [
+        SearchResult(found=make_found(8, top_score=0.82), queries=["q"])
+    ]
+    result = crag_module.search("вопрос", limit=8)
+
+    assert len(dense_state["calls"]) == 1  # round2 не запускался
+    assert len(result.found) == 8  # round1 без усечения (не 5)
+    assert result.queries == ["вопрос"]
+    assert expand_calls == []
+
+
+def test_search_truncates_expanded_round_too(
+    dense_state, fixed_crag_params, expand_calls
+):
+    """Длинный запрос: усечение found применяется и в ветке с LLM-расширением
+    (context_chunks = limit по дефолту фикстуры)."""
+    long_query = "очень длинный вопрос про устройство института " * 60
+    dense_state["results"] = [
+        SearchResult(found=make_found(3, top_score=0.5), queries=["q"]),
+        SearchResult(found=make_found(20, top_score=0.82), queries=["q"]),
+    ]
+    result = crag_module.search(long_query, limit=8)
+
+    assert expand_calls == [long_query]
+    assert len(dense_state["calls"]) == 2
+    assert result.queries == [long_query, EXPANDED]
+    assert len(result.found) == 8  # усечение до limit (context_chunks = limit)

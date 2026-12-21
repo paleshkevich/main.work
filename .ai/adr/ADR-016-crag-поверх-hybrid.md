@@ -128,6 +128,25 @@ expand_query для длинных, 96/74; после калибровки `crag
 `crag.threshold` 0.75 (Cosine) — в `backend/config.yaml`, не env
 (ADR-011).
 
+**Итог ToDo-21 (2026-12-21, разделение `limit` и `context_chunks`):**
+семантика `limit` зафиксирована как «число чанков в промпт» для всех
+режимов (dense/hybrid/crag) — так же, как в контрактах `/ask` и
+`/api/ask`. В `backend/retrieval/crag.py` добавлен
+`crag_context_chunks(limit)`: чтение `crag.context_chunks` из
+`backend/config.yaml` (секция `crag`), дефолт = `limit` (при
+отсутствии/некорректном значении — `limit`); round2
+(`dense.search(limit=crag_top_k())`) возвращает пул кандидатов
+`crag.top_k`, но `SearchResult.found` усекается до
+`crag_context_chunks(limit)` в обеих ветках (короткие и длинные
+запросы). `SearchResult.queries` (`[query]` / `[query, expanded]`)
+и round1 (`dense.search(limit=limit)`) не меняются. Опция
+`crag.context_chunks` в `config.yaml` закомментирована (дефолт
+`limit` = усечение до запрошенного размера контекста); раскомментировать
+для контекста больше `limit` при уменьшенном `top_k`. Дополнительно:
+`SearchRequest.limit` default 5 → 8 — выравнивание дефолтов `/api/ask`
+с `/ask` (`ge=1, le=50` сохранён): одинаковый `limit` → одинаковый
+размер контекста и одинаковый round1 в любом режиме.
+
 **Код приведён к настоящему ADR (ToDo-19, 21.12.2026):** экспериментальный
 код ToDo-18/01 (round2=`fusion.fuse`) в `backend/retrieval/crag.py` откачен —
 round2 = `dense.search(query|expanded, limit=crag.top_k())`, как на момент

@@ -4,12 +4,15 @@
 - GET  /api/health -> HealthResponse {status, qdrant: bool, ollama: bool};
 - POST /api/index  -> IndexResponse {indexed_files, skipped_files,
   deleted_files, chunks};
-- POST /api/search -> SearchRequest {query, limit=5} ->
+- POST /api/search -> SearchRequest {query, limit=8} ->
   [{content, metadata, score}];
-- POST /api/ask    -> AskRequest {query, limit=5} -> {answer, sources}.
+- POST /api/ask    -> AskRequest {query, limit=8} -> {answer, sources}.
 
 Валидация тела запросов: query непустой (не только из пробелов), limit
-в диапазоне 1..50; нарушение -> HTTP 422.
+в диапазоне 1..50; нарушение -> HTTP 422. Дефолт limit 8 (ToDo-21) —
+«чанков в промпт», выровнен с контрактом /ask (_ask_core limit=8):
+limit значит одно и то же во всех режимах поиска (dense/hybrid/crag,
+ADR-016).
 """
 
 from typing import Any, Dict, List
@@ -53,7 +56,7 @@ class SearchRequest(BaseModel):
     """Тело /api/search и /api/ask: непустой запрос и лимит 1..50."""
 
     query: str = Field(..., min_length=1, description="Вопрос или поисковый запрос")
-    limit: int = Field(default=5, ge=1, le=50, description="Сколько чанков вернуть (1..50)")
+    limit: int = Field(default=8, ge=1, le=50, description="Сколько чанков вернуть (1..50)")
 
     @field_validator("query")
     @classmethod

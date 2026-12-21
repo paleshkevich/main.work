@@ -450,12 +450,12 @@ def test_search_forwards_query_and_limit_to_retrieval(client, search_mock):
     assert search_mock.calls == [{"query": "как настроить qdrant", "limit": 2}]
 
 
-def test_search_default_limit_is_5(client, search_mock):
+def test_search_default_limit_is_8(client, search_mock):
     search_mock.found = make_found(3)
     response = client.post("/api/search", json={"query": "вопрос"})
     assert response.status_code == 200
-    assert len(response.json()) == 3  # найденных 3, limit=5 по умолчанию
-    assert search_mock.calls[0]["limit"] == 5
+    assert len(response.json()) == 3  # найденных 3, limit=8 по умолчанию (ToDo-21)
+    assert search_mock.calls[0]["limit"] == 8
 
 
 def test_search_ollama_down_502(client, search_mock):
@@ -1016,7 +1016,7 @@ def test_openapi_search_request_schema(client):
     spec = client.get("/openapi.json").json()
     schema = spec["components"]["schemas"]["SearchRequest"]
     props = schema["properties"]
-    assert props["limit"]["default"] == 5
+    assert props["limit"]["default"] == 8
     assert props["limit"]["minimum"] == 1
     assert props["limit"]["maximum"] == 50
     assert props["query"]["minLength"] == 1

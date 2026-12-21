@@ -7,6 +7,13 @@
   идёт по расширенному запросу с `crag.top_k` (дефолт 20);
 - короткий запрос: dense-поиск по тому же запросу с `crag.top_k`.
 
+ToDo-21: `limit` в `crag.search` значит «чанков в промпт» — как в dense/hybrid
+и в контрактах `/ask`/`/api/ask`: round2 возвращает пул `crag.top_k`
+кандидатов, но `SearchResult.found` усекается до `crag_context_chunks(limit)`
+(дефолт = `limit`; секция `crag.context_chunks` в config.yaml переопределяет).
+`crag.top_k` — внутренний размер пула round2, `limit` — финальный размер
+контекста, единый для всех режимов (ADR-016).
+
 Round1 и round2 — `dense.search` (Cosine): шкала `Found.score` единая в обоих
 раундах, журнал queries.jsonl консистентен. Финал по ADR-016 (ToDo-19):
 round2 = `dense.search` — ToDo-17 (round1=fusion) провален (85 correct vs 96
@@ -87,6 +94,23 @@ def crag_top_k() -> int:
         return DEFAULT_CRAG_TOP_K
 
 
+def crag_context_chunks(limit: int) -> int:
+    """Число чанков в промпт после round2 (config.yaml `crag.context_chunks`).
+
+    Дефолт = limit (усечение до запрошенного размера контекста, как в
+    dense); секция crag.context_chunks в config.yaml переопределяет
+    (больше кандидатов в промпте, чем limit). Некорректное значение
+    (не int / <= 0) или недоступный конфиг — limit: crag — оптимизация,
+    падать из-за неё нельзя (как и остальные параметры crag).
+    """
+    try:
+        node = load_config().get("crag")
+        value = int(node.get("context_chunks")) if isinstance(node, dict) else None
+        return value if value and value > 0 else limit
+    except Exception:
+        return limit
+
+
 def expand_query(query: str) -> str:
     """Расширить поисковый запрос синонимами (LLM, второй раунд crag).
 
@@ -136,6 +160,13 @@ def search(query: str, limit: int = 8) -> SearchResult:
       [query] (запрос не менялся — в журнал уходит один).
     Пустой второй раунд -> первый (не ухудшать, queries = [query]).
 
+    ToDo-21 (семантика limit): round2 возвращает пул `crag.top_k`
+    кандидатов, но `SearchResult.found` усекается до
+    `crag_context_chunks(limit)` — дефолт `limit`, `config.yaml
+    crag.context_chunks` переопределяет. `limit` значит «чанков в
+    промпт» во всех режимах (dense/hybrid/crag, ADR-016); `crag.top_k` —
+    внутренний размер пула round2.
+
     Примечания: ToDo-17 (round1=fusion, триггер по RRF-порогу) провален —
     85 correct vs 96 у crag-dense, round1 возвращён к dense; ToDo-18
     (round2=fusion, ToDo-18/01) роста не дал — 96 == 96, BM25 в round2
@@ -161,8 +192,10 @@ def search(query: str, limit: int = 8) -> SearchResult:
         second = _dense_search(expanded, limit=crag_top_k())
         if not second.found:
             return first
-        return SearchResult(found=second.found, queries=[query, expanded])
+        ctx = crag_context_chunks(limit)
+        return SearchResult(found=second.found[:ctx], queries=[query, expanded])
     second = _dense_search(query, limit=crag_top_k())
     if not second.found:
         return first
-    return SearchResult(found=second.found, queries=[query])
+    ctx = crag_context_chunks(limit)
+    return SearchResult(found=second.found[:ctx], queries=[query])
